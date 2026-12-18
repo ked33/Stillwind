@@ -1,0 +1,67 @@
+package main
+
+import (
+	"errors"
+	"strconv"
+
+	"gopkg.in/yaml.v3"
+)
+
+var androidServiceOwnedTUNFields = map[string]struct{}{
+	"device": {}, "file-descriptor": {},
+	"auto-route": {}, "auto-redirect": {}, "auto-detect-interface": {}, "strict-route": {},
+	"iproute2-table-index": {}, "iproute2-rule-index": {},
+	"auto-redirect-input-mark": {}, "auto-redirect-output-mark": {},
+	"route-address": {}, "route-exclude-address": {},
+	"route-address-set": {}, "route-exclude-address-set": {},
+	"inet4-route-address": {}, "inet6-route-address": {},
+	"inet4-route-exclude-address": {}, "inet6-route-exclude-address": {},
+	"include-interface": {}, "exclude-interface": {},
+	"include-uid": {}, "include-uid-range": {}, "exclude-uid": {}, "exclude-uid-range": {},
+	"include-package": {}, "exclude-package": {}, "include-android-user": {},
+}
+
+// Android's VpnService owns the interface, routes and per-app policy.
+// The descriptor is supplied by the service after it establishes the interface.
+func androidVPNProfile(document *yaml.Node, descriptor int) ([]byte, error) {
+	if descriptor < 0 {
+		return nil, errors.New("Android VPN 文件描述符无效")
+	}
+	root := document.Content[0]
+	tun := yamlField(root, "tun")
+	if tun == nil {
+		tun = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		appendYAMLField(root, "tun", tun)
+	}
+	if tun.Kind != yaml.MappingNode {
+		return nil, errors.New("Android VPN 需要映射形式的 tun 设置")
+	}
+	fields := tun.Content
+	kept := make([]*yaml.Node, 0, len(fields)+10)
+	for i := 0; i < len(fields); i += 2 {
+		key := fields[i]
+		// A merge could reintroduce routing keys from a platform-specific anchor.
+		if key.Tag == "!!merge" {
+			return nil, errors.New("Android VPN 的 tun 设置需要展开 YAML 合并键")
+		}
+		if _, owned := androidServiceOwnedTUNFields[key.Value]; owned || key.Value == "enable" {
+			continue
+		}
+		kept = append(kept, key, fields[i+1])
+	}
+	tun.Content = kept
+	for _, field := range []struct{ name, tag, value string }{
+		{"enable", "!!bool", "true"},
+		{"file-descriptor", "!!int", strconv.Itoa(descriptor)},
+		{"auto-route", "!!bool", "false"},
+		{"auto-redirect", "!!bool", "false"},
+		{"auto-detect-interface", "!!bool", "false"},
+	} {
+		appendYAMLField(tun, field.name, &yaml.Node{Kind: yaml.ScalarNode, Tag: field.tag, Value: field.value})
+	}
+	data, err := yaml.Marshal(document)
+	if len(data) > maxProfileBytes {
+		return nil, errors.New("生成配置超过 8 MiB")
+	}
+	return data, err
+}
