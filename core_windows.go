@@ -15,6 +15,8 @@ type coreProcess struct {
 	cmd *exec.Cmd
 	done chan struct{}
 	closed bool
+	profile string
+	proxy *proxyLease
 }
 
 func (p *coreProcess) start(ctx context.Context, profile string, exited func(string)) (string, error) {
@@ -49,7 +51,7 @@ func (p *coreProcess) start(ctx context.Context, profile string, exited func(str
 		return "", err
 	}
 	done := make(chan struct{})
-	p.cmd, p.done = cmd, done
+	p.cmd, p.done, p.profile = cmd, done, profile
 	go func() {
 		err := cmd.Wait()
 		close(done)
@@ -58,8 +60,8 @@ func (p *coreProcess) start(ctx context.Context, profile string, exited func(str
 		if p.cmd != cmd {
 			return
 		}
-		p.cmd, p.done = nil, nil
-		if err != nil {
+		p.cmd, p.done, p.profile = nil, nil, ""
+		if err = errors.Join(err, p.releaseProxyLocked()); err != nil {
 			exited("Mihomo 异常退出：" + err.Error())
 		} else {
 			exited("Mihomo 已退出")
@@ -82,13 +84,14 @@ func (p *coreProcess) close() {
 }
 
 func (p *coreProcess) stopLocked() error {
+	proxyErr := p.releaseProxyLocked()
 	if p.cmd == nil {
-		return nil
+		return proxyErr
 	}
 	if err := p.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return err
 	}
 	<-p.done
-	p.cmd, p.done = nil, nil
-	return nil
+	p.cmd, p.done, p.profile = nil, nil, ""
+	return proxyErr
 }

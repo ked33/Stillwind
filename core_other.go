@@ -16,3 +16,11 @@ func (*coreProcess) start(context.Context, string, func(string)) (string, error)
 func (*coreProcess) stop() error { return nil }
 
 func (*coreProcess) close() {}
+
+func (*coreProcess) enableSystemProxy() error {
+	return errors.New("Android 通过 VPN 接管设备流量")
+}
+
+func (*coreProcess) disableSystemProxy() error {
+	return errors.New("Android 通过 VPN 接管设备流量")
+}

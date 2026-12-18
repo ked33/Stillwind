@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -200,6 +201,20 @@ func main() {
 				}),
 				core.Text{ContentFunc: status.Get, Role: core.RoleStatus, Style: core.Style{FontSize: 14, Color: palette.Text}},
 			},
+		}
+		if runtime.GOOS == "windows" {
+			page.Children = append(page.Children,
+				action("启用 Windows 系统代理", func() {
+					run(func(context.Context) (string, error) {
+						return "系统代理已启用", kernel.enableSystemProxy()
+					}, status.Set)
+				}),
+				action("恢复 Windows 系统代理", func() {
+					run(func(context.Context) (string, error) {
+						return "已释放 Stillwind 系统代理", kernel.disableSystemProxy()
+					}, status.Set)
+				}),
+			)
 		}
 		return core.Scroll{Style: core.Style{FlexGrow: 1, Background: palette.Background}, Children: []core.Node{page}}
 	}, nsgo.WindowSize(540, 640))
