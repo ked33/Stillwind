@@ -39,7 +39,7 @@ func runScriptHook(ctx context.Context, path, hook string, argument any) ([]byte
 		return nil, fmt.Errorf("%s 只接受可表示为 JSON 的 YAML 字段", hook)
 	}
 
-	return runJavaScript(ctx, path, hook, string(input), false)
+	return runJavaScript(ctx, path, hook, string(input), false, false)
 }
 
 func runTaskScript(ctx context.Context, path string) (string, error) {
@@ -47,11 +47,14 @@ func runTaskScript(ctx context.Context, path string) (string, error) {
 	if path == "" {
 		return "", errors.New("请输入本地 JavaScript 文件路径")
 	}
-	output, err := runJavaScript(ctx, path, "任务脚本", "", true)
+	output, err := runJavaScript(ctx, path, "任务脚本", "", true, true)
 	if err != nil {
 		return "", err
 	}
-	text := "任务已完成"
+	return summarizeScriptResult("任务已完成", output), nil
+}
+
+func summarizeScriptResult(text string, output []byte) string {
 	if len(output) != 0 {
 		result := string(output)
 		runes := 0
@@ -64,10 +67,10 @@ func runTaskScript(ctx context.Context, path string) (string, error) {
 		}
 		text += " · " + result
 	}
-	return text, nil
+	return text
 }
 
-func runJavaScript(ctx context.Context, path, hook, input string, task bool) ([]byte, error) {
+func runJavaScript(ctx context.Context, path, hook, input string, task, optionalResult bool) ([]byte, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -120,7 +123,7 @@ func runJavaScript(ctx context.Context, path, hook, input string, task bool) ([]
 		return nil, scriptExecutionError(ctx, hook)
 	}
 	if goja.IsUndefined(encoded) {
-		if task {
+		if optionalResult {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("%s 必须返回一个值", hook)
@@ -179,4 +182,11 @@ func processSubscription(ctx context.Context, path string, data []byte) ([]byte,
 		return yaml.Marshal(&root)
 	}
 	return data, nil
+}
+
+func validatePluginScript(data []byte) error {
+	if _, err := goja.Compile("plugin.js", string(data), false); err != nil {
+		return errors.New("插件不是有效的 JavaScript 脚本")
+	}
+	return nil
 }

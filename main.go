@@ -44,6 +44,10 @@ func main() {
 		ruleFormat := core.NewSignal(cx, "yaml")
 		ruleList := core.NewSignal(cx, "")
 		rulePolicy := core.NewSignal(cx, "DIRECT")
+		pluginPath := core.NewSignal(cx, "")
+		pluginName := core.NewSignal(cx, "")
+		pluginNumber := core.NewSignal(cx, "")
+		pluginList := core.NewSignal(cx, "")
 		var busy bool
 		var kernel coreProcess
 		cx.OnQuit(func(context.Context) {
@@ -116,6 +120,23 @@ func main() {
 			number := taskNumber.Get()
 			changeTasks(func(tasks []scheduledTask) ([]scheduledTask, error) {
 				return moveTask(tasks, number, delta)
+			})
+		}
+		changePlugins := func(edit func(*pluginLibrary) error) {
+			run(func(context.Context) (string, error) {
+				store, err := openPluginLibrary()
+				if err != nil {
+					return "", err
+				}
+				if edit != nil {
+					if err := edit(&store); err != nil {
+						return "", err
+					}
+				}
+				return store.summary(), nil
+			}, func(summary string) {
+				pluginList.Set(summary)
+				status.Set("插件列表已刷新")
 			})
 		}
 		control := func(work func(context.Context, controller) (string, error), done func(string)) {
@@ -405,6 +426,33 @@ func main() {
 					}, "已生成并选中配置副本")
 				}),
 				core.Text{ContentFunc: ruleList.Get, Style: core.Style{Color: palette.Text}},
+				input("本地插件 JavaScript 文件路径", pluginPath),
+				input("可选插件名称", pluginName),
+				action("安装本地 JavaScript 插件", func() {
+					path, name := pluginPath.Get(), pluginName.Get()
+					changePlugins(func(store *pluginLibrary) error { return store.install(path, name) })
+				}),
+				action("刷新插件列表", func() { changePlugins(nil) }),
+				core.Text{ContentFunc: pluginList.Get, Style: core.Style{Color: palette.Text}},
+				input("插件编号", pluginNumber),
+				action("切换插件启用状态", func() {
+					number := pluginNumber.Get()
+					changePlugins(func(store *pluginLibrary) error { return store.change(number, false) })
+				}),
+				action("卸载插件", func() {
+					number := pluginNumber.Get()
+					changePlugins(func(store *pluginLibrary) error { return store.change(number, true) })
+				}),
+				action("手动触发插件 onRun", func() {
+					number := pluginNumber.Get()
+					run(func(ctx context.Context) (string, error) {
+						store, err := openPluginLibrary()
+						if err != nil {
+							return "", err
+						}
+						return store.run(ctx, number)
+					}, status.Set)
+				}),
 				action("Sub-Store", func() {
 					cx.OpenURL("https://sub.xream.eu.org/", func(opened bool) {
 						if !opened {
