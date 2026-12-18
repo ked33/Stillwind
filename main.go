@@ -584,7 +584,6 @@ func main() {
 				return editRule(root, number, action, line)
 			})
 		}
-		groupType := core.NewSignal(cx, "select")
 		groupMembers := core.NewSignal(cx, "")
 		groupInterval := core.NewSignal(cx, "300")
 		page := core.Stack{
