@@ -52,6 +52,7 @@ func main() {
 		delayResults := core.NewSignal(cx, "")
 		connectionID := core.NewSignal(cx, "")
 		connections := core.NewSignal(cx, "")
+		logKeyword := core.NewSignal(cx, "")
 		logs := core.NewSignal(cx, "")
 		ruleName := core.NewSignal(cx, "")
 		ruleURL := core.NewSignal(cx, "")
@@ -798,8 +799,19 @@ func main() {
 						return "已释放 Stillwind 系统代理", kernel.disableSystemProxy()
 					}, status.Set)
 				}),
+				input("核心日志关键字（留空显示全部）", logKeyword),
 				action("刷新核心日志", func() {
 					text := kernel.logSnapshot()
+					if keyword := strings.ToLower(strings.TrimSpace(logKeyword.Get())); keyword != "" {
+						var matches strings.Builder
+						for _, line := range strings.Split(text, "\n") {
+							if strings.Contains(strings.ToLower(line), keyword) {
+								matches.WriteString(line)
+								matches.WriteByte('\n')
+							}
+						}
+						text = strings.TrimSuffix(matches.String(), "\n")
+					}
 					logs.Set(text)
 					if text == "" {
 						status.Set("当前没有核心日志")
