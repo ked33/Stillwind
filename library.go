@@ -259,3 +259,28 @@ func refreshSubscriptions(ctx context.Context) (string, error) {
 	}
 	return message, nil
 }
+
+func (library *profileLibrary) duplicateCurrent(name string) error {
+	source := library.current()
+	if source == "" {
+		return errors.New("请先选中配置")
+	}
+	data, err := readProfileBytes(source)
+	if err != nil {
+		return err
+	}
+	if err := validateProfileYAML(data); err != nil {
+		return err
+	}
+	copied, err := writeProfile(filepath.Dir(source), data)
+	if err != nil {
+		return err
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = library.Profiles[library.Selected].Name + " 副本"
+	}
+	library.Profiles = append(library.Profiles, savedProfile{Name: name, Path: copied})
+	library.Selected = len(library.Profiles) - 1
+	return nil
+}

@@ -292,6 +292,12 @@ func main() {
 						return library.renameCurrent(name)
 					}, "已重命名配置")
 				}),
+				action("复制选中的配置", func() {
+					name := profileName.Get()
+					changeLibrary(func(_ context.Context, library *profileLibrary) error {
+						return library.duplicateCurrent(name)
+					}, "已复制并选中新配置")
+				}),
 				action("上移选中的配置", func() {
 					changeLibrary(func(_ context.Context, library *profileLibrary) error {
 						return library.moveCurrent(-1)

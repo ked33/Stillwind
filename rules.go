@@ -289,12 +289,8 @@ func (library *profileLibrary) addRuleSetCopy(set ruleSet, policy string) error 
 	if path == "" {
 		return errors.New("请先选中配置")
 	}
-	file, err := os.Open(path)
+	data, err := readProfileBytes(path)
 	if err != nil {
-		return err
-	}
-	data, readErr := io.ReadAll(io.LimitReader(file, maxProfileBytes+1))
-	if err := errors.Join(readErr, file.Close()); err != nil {
 		return err
 	}
 	generated, err := addRuleProvider(data, set, policy)

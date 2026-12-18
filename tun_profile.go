@@ -2,19 +2,13 @@ package main
 
 import (
 	"errors"
-	"io"
-	"os"
 
 	"gopkg.in/yaml.v3"
 )
 
 func openProfileDocument(path string) (*yaml.Node, error) {
-	file, err := os.Open(path)
+	data, err := readProfileBytes(path)
 	if err != nil {
-		return nil, err
-	}
-	data, readErr := io.ReadAll(io.LimitReader(file, maxProfileBytes+1))
-	if err := errors.Join(readErr, file.Close()); err != nil {
 		return nil, err
 	}
 	return parseProfileYAML(data)

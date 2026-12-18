@@ -170,3 +170,19 @@ func exportProfile(path, destination string) error {
 	}
 	return nil
 }
+
+func readProfileBytes(path string) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, maxProfileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxProfileBytes {
+		return nil, errors.New("配置超过 8 MiB")
+	}
+	return data, nil
+}
