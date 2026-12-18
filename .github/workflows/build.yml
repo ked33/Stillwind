@@ -1,0 +1,59 @@
+name: Build
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows_x64
+            os: windows-latest
+            artifact: Stillwind-windows-x64
+            path: bundle/
+          - target: android_arm64
+            os: ubuntu-latest
+            artifact: Stillwind-android-arm64
+            path: dist/releases/*.apk
+    runs-on: ${{ matrix.os }}
+    env:
+      GOFLAGS: -mod=mod
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go run github.com/nsgo-dev/nsgo/cmd/nsgo build -target ${{ matrix.target }}
+      - name: Bundle Mihomo
+        if: matrix.target == 'windows_x64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = 'v1.19.35'
+          $archive = Join-Path $env:RUNNER_TEMP 'mihomo.zip'
+          Invoke-WebRequest "https://github.com/MetaCubeX/mihomo/releases/download/$version/mihomo-windows-amd64-compatible-$version.zip" -OutFile $archive
+          $expected = 'ef7dd4dfd66a3c0f89325b6a69a946ca0962f5419c2e35df70d64647cde5dc6a'
+          if ((Get-FileHash $archive).Hash -ne $expected) { throw 'Mihomo checksum mismatch' }
+          $expanded = Join-Path $env:RUNNER_TEMP 'mihomo'
+          Expand-Archive $archive $expanded
+          $core = @(Get-ChildItem $expanded -Recurse -Filter '*.exe')
+          if ($core.Count -ne 1) { throw 'Expected one executable in the Mihomo archive' }
+          $app = @(Get-ChildItem dist/releases -Filter '*-windows-x64.exe')
+          if ($app.Count -ne 1) { throw 'Expected one portable Stillwind executable' }
+          New-Item -ItemType Directory bundle | Out-Null
+          Copy-Item $app[0].FullName bundle/Stillwind.exe
+          Copy-Item $core[0].FullName bundle/mihomo.exe
+          Copy-Item LICENSE bundle/LICENSE
+          Copy-Item README.md bundle/README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.path }}
+          if-no-files-found: error
