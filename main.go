@@ -412,6 +412,11 @@ func main() {
 					Label: "切换模式或节点后断开相关连接",
 					Checked: closeOnChange.Get, OnChange: closeOnChange.Set,
 				},
+				action("更新 Mihomo GEO 数据", func() {
+					control(func(ctx context.Context, api controller) (string, error) {
+						return "GEO 数据已更新", api.updateGEO(ctx)
+					}, status.Set)
+				}),
 				input("代理模式（rule / global / direct）", mode),
 				action("应用代理模式", func() {
 					value := strings.ToLower(strings.TrimSpace(mode.Get()))

@@ -102,6 +102,10 @@ func (c controller) request(ctx context.Context, method, path, payload string, r
 	return nil
 }
 
+func (c controller) updateGEO(ctx context.Context) error {
+	return c.request(ctx, http.MethodPost, "/configs/geo", "", nil)
+}
+
 func (c controller) setMode(ctx context.Context, mode string) error {
 	switch mode {
 	case "rule", "global", "direct":
