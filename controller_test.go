@@ -57,6 +57,25 @@ func TestControllerDiagnostics(t *testing.T) {
 	}
 }
 
+func TestControllerConnectionTrafficOrder(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"connections":[{"id":"upload-heavy","upload":200,"download":20},{"id":"download-heavy","upload":10,"download":300}]}`)
+	}))
+	defer server.Close()
+	api := controller{address: server.URL}
+	for _, test := range []struct{ order, first string }{
+		{"upload", "upload-heavy"},
+		{"download", "download-heavy"},
+	} {
+		t.Run(test.order, func(t *testing.T) {
+			got, err := api.connectionSummary(context.Background(), "", test.order)
+			if err != nil || !strings.Contains(got, "\n"+test.first+" ") || strings.Index(got, "\n"+test.first+" ") != strings.IndexByte(got, '\n') {
+				t.Fatalf("summary = %q, %v", got, err)
+			}
+		})
+	}
+}
+
 func TestControllerDisconnectsOnlyMatchingGroup(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
