@@ -68,6 +68,9 @@ func (p *coreProcess) start(ctx context.Context, profile string, forceTUN bool, 
 			_ = os.Remove(temporary)
 		}
 	}()
+	if err := seedRuleProviderCaches(profile, document); err != nil {
+		return "", err
+	}
 	p.logs.clear()
 	if err := p.checkProfile(ctx, binary, config); err != nil {
 		return "", err

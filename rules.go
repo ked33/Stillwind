@@ -336,6 +336,71 @@ func addRuleProvider(data []byte, set ruleSet, policy string) ([]byte, error) {
 	return yaml.Marshal(document)
 }
 
+// seedRuleProviderCaches copies only caches owned by Stillwind-generated HTTP providers.
+func seedRuleProviderCaches(profilePath string, document *yaml.Node) error {
+	providers := yamlField(document.Content[0], "rule-providers")
+	if providers == nil || providers.Kind != yaml.MappingNode {
+		return nil
+	}
+	for index := 1; index < len(providers.Content); index += 2 {
+		provider := providers.Content[index]
+		if provider.Kind != yaml.MappingNode {
+			continue
+		}
+		var spec struct {
+			Type string `yaml:"type"`
+			URL string `yaml:"url"`
+			Path string `yaml:"path"`
+			Format string `yaml:"format"`
+			Behavior string `yaml:"behavior"`
+		}
+		if err := provider.Decode(&spec); err != nil || spec.Type != "http" {
+			continue
+		}
+		set, err := newRuleSet("provider", spec.URL, spec.Behavior, spec.Format)
+		if err != nil || filepath.IsAbs(spec.URL) || spec.Path != "./rules/stillwind-"+set.cacheName() {
+			continue
+		}
+		path, err := ruleSetPath()
+		if err != nil {
+			return err
+		}
+		source := filepath.Join(filepath.Dir(path), "rules", set.cacheName())
+		destination := filepath.Join(filepath.Dir(profilePath), "rules", "stillwind-"+set.cacheName())
+		if err := copyRuleProviderCache(source, destination); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func copyRuleProviderCache(source, destination string) error {
+	input, err := os.Open(source)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	if err := os.MkdirAll(filepath.Dir(destination), 0700); err != nil {
+		return err
+	}
+	output, err := os.CreateTemp(filepath.Dir(destination), ".stillwind-rules-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(output.Name())
+	size, copyErr := io.Copy(output, io.LimitReader(input, ruleSetLimit+1))
+	if err := errors.Join(copyErr, output.Close()); err != nil {
+		return err
+	}
+	if size == 0 || size > ruleSetLimit {
+		return errors.New("规则集缓存为空或超过 16 MiB")
+	}
+	return os.Rename(output.Name(), destination)
+}
+
 func (library *profileLibrary) addRuleSetCopy(set ruleSet, policy string) error {
 	path := library.current()
 	if path == "" {
