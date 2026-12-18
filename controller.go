@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -109,7 +110,7 @@ func (c controller) setMode(ctx context.Context, mode string) error {
 }
 
 func (c controller) selectProxy(ctx context.Context, group, name string) error {
-	if group == "" || name == "" {
+	if group == "" || group == "." || group == ".." || name == "" {
 		return errors.New("请输入代理组和节点名称")
 	}
 	body, err := json.Marshal(struct {
@@ -190,21 +191,30 @@ func (c controller) proxyDelay(ctx context.Context, name, target string) (string
 	return fmt.Sprintf("%s · %d ms", name, result.Delay), nil
 }
 
-func (c controller) connectionSummary(ctx context.Context) (string, error) {
-	var result struct {
-		UploadTotal   uint64
-		DownloadTotal uint64
-		Memory        uint64
-		Connections   []struct {
-			ID string
-			Metadata struct {
-				Host          string
-				DestinationIP string
-			}
-			Rule string
+type controllerConnections struct {
+	UploadTotal   uint64
+	DownloadTotal uint64
+	Memory        uint64
+	Connections   []struct {
+		ID string
+		Metadata struct {
+			Host          string
+			DestinationIP string
 		}
+		Rule string
+		Chains []string
 	}
-	if err := c.request(ctx, http.MethodGet, "/connections", "", &result); err != nil {
+}
+
+func (c controller) connections(ctx context.Context) (controllerConnections, error) {
+	var result controllerConnections
+	err := c.request(ctx, http.MethodGet, "/connections", "", &result)
+	return result, err
+}
+
+func (c controller) connectionSummary(ctx context.Context) (string, error) {
+	result, err := c.connections(ctx)
+	if err != nil {
 		return "", err
 	}
 	var display strings.Builder
@@ -232,4 +242,30 @@ func (c controller) closeConnection(ctx context.Context, id string) error {
 		return errors.New("请输入有效的连接 ID")
 	}
 	return c.request(ctx, http.MethodDelete, "/connections/"+url.PathEscape(id), "", nil)
+}
+
+func (c controller) resetProxySelection(ctx context.Context, group string) error {
+	if group == "" || group == "." || group == ".." {
+		return errors.New("请输入代理组名称")
+	}
+	return c.request(ctx, http.MethodDelete, "/proxies/"+url.PathEscape(group), "", nil)
+}
+
+func (c controller) closeAllConnections(ctx context.Context) error {
+	return c.request(ctx, http.MethodDelete, "/connections", "", nil)
+}
+
+func (c controller) closeGroupConnections(ctx context.Context, group string) error {
+	result, err := c.connections(ctx)
+	if err != nil {
+		return err
+	}
+	for _, connection := range result.Connections {
+		if slices.Contains(connection.Chains, group) {
+			if err := c.closeConnection(ctx, connection.ID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

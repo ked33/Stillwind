@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo"
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -36,6 +37,7 @@ func main() {
 		var activeTUN bool
 		groups := core.NewSignal(cx, "")
 		mode := core.NewSignal(cx, "")
+		closeOnChange := core.NewSignal(cx, false)
 		group := core.NewSignal(cx, "")
 		node := core.NewSignal(cx, "")
 		testURL := core.NewSignal(cx, "")
@@ -337,19 +339,54 @@ func main() {
 						return "已停止", kernel.stop()
 					}, clearActiveCore)
 				}),
+				base.Checkbox{
+					Label: "切换模式或节点后断开相关连接",
+					Checked: closeOnChange.Get, OnChange: closeOnChange.Set,
+				},
 				input("代理模式（rule / global / direct）", mode),
 				action("应用代理模式", func() {
 					value := strings.ToLower(strings.TrimSpace(mode.Get()))
+					disconnect := closeOnChange.Get()
 					control(func(ctx context.Context, api controller) (string, error) {
-						return "代理模式已更新", api.setMode(ctx, value)
-					}, status.Set)
+						if err := api.setMode(ctx, value); err != nil {
+							return "", err
+						}
+						if disconnect {
+							if err := api.closeAllConnections(ctx); err != nil {
+								return "代理模式已更新，断开连接失败：" + err.Error(), nil
+							}
+						}
+						return "代理模式已更新", nil
+					}, func(message string) {
+						connections.Set("")
+						status.Set(message)
+					})
 				}),
 				input("代理组名称", group),
 				input("节点名称", node),
 				action("切换节点", func() {
 					groupName, nodeName := group.Get(), node.Get()
+					disconnect := closeOnChange.Get()
 					control(func(ctx context.Context, api controller) (string, error) {
-						return "节点已切换", api.selectProxy(ctx, groupName, nodeName)
+						if err := api.selectProxy(ctx, groupName, nodeName); err != nil {
+							return "", err
+						}
+						if disconnect {
+							if err := api.closeGroupConnections(ctx, groupName); err != nil {
+								return "节点已切换，断开相关连接失败：" + err.Error(), nil
+							}
+						}
+						return "节点已切换", nil
+					}, func(message string) {
+						connections.Set("")
+						groups.Set("")
+						status.Set(message)
+					})
+				}),
+				action("取消代理组固定选中", func() {
+					groupName := group.Get()
+					control(func(ctx context.Context, api controller) (string, error) {
+						return "已取消代理组固定选中", api.resetProxySelection(ctx, groupName)
 					}, func(message string) {
 						groups.Set("")
 						status.Set(message)
@@ -385,6 +422,14 @@ func main() {
 					id := connectionID.Get()
 					control(func(ctx context.Context, api controller) (string, error) {
 						return "连接已关闭", api.closeConnection(ctx, id)
+					}, func(message string) {
+						connections.Set("")
+						status.Set(message)
+					})
+				}),
+				action("关闭全部连接", func() {
+					control(func(ctx context.Context, api controller) (string, error) {
+						return "已关闭全部连接", api.closeAllConnections(ctx)
 					}, func(message string) {
 						connections.Set("")
 						status.Set(message)
