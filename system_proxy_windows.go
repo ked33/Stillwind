@@ -204,6 +204,15 @@ func (p *coreProcess) systemProxySettings() (enabled bool, kind, bypass string) 
 	if p.proxy == nil {
 		return false, "", ""
 	}
+	key, err := registry.OpenKey(registry.CURRENT_USER, internetSettings, registry.QUERY_VALUE)
+	if err != nil {
+		return false, "", ""
+	}
+	defer key.Close()
+	current, err := proxySnapshot(key)
+	if err != nil || current != p.proxy.applied {
+		return false, "", ""
+	}
 	return true, p.proxy.kind, p.proxy.bypass
 }
 
