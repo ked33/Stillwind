@@ -254,3 +254,81 @@ func previewRouting(path, start string) (string, error) {
 	}
 	return out.String(), nil
 }
+
+func editProxyNode(root *yaml.Node, name, action, text string) error {
+	name = strings.TrimSpace(name)
+	nodes, err := sequence(root, "proxies")
+	if err != nil {
+		return err
+	}
+	index := -1
+	for i, item := range nodes.Content {
+		if field := yamlField(item, "name"); field != nil && field.Value == name {
+			index = i
+			break
+		}
+	}
+	if action == "delete" {
+		if index < 0 {
+			return errors.New("未找到指定节点")
+		}
+		if groups := yamlField(root, "proxy-groups"); groups != nil {
+			for _, group := range groups.Content {
+				if members := yamlField(group, "proxies"); members != nil {
+					for _, member := range members.Content {
+						if member.Value == name {
+							return errors.New("节点仍被策略组引用，请先移除引用")
+						}
+					}
+				}
+			}
+		}
+		nodes.Content = append(nodes.Content[:index], nodes.Content[index+1:]...)
+		return nil
+	}
+	doc, err := parseProfileYAML([]byte(text))
+	if err != nil {
+		return err
+	}
+	item := doc.Content[0]
+	nodeName, nodeType := yamlField(item, "name"), yamlField(item, "type")
+	if nodeName == nil || nodeType == nil || nodeName.Kind != yaml.ScalarNode ||
+		nodeType.Kind != yaml.ScalarNode || strings.TrimSpace(nodeName.Value) == "" ||
+		strings.TrimSpace(nodeType.Value) == "" {
+		return errors.New("节点 YAML 必须包含 name 和 type")
+	}
+	if action == "replace" {
+		if index < 0 || nodeName.Value != name {
+			return errors.New("请选择现有节点，并在 YAML 中保留其名称")
+		}
+		nodes.Content[index] = item
+		return nil
+	}
+	for _, existing := range nodes.Content {
+		if field := yamlField(existing, "name"); field != nil && field.Value == nodeName.Value {
+			return errors.New("节点名称已存在")
+		}
+	}
+	nodes.Content = append(nodes.Content, item)
+	return nil
+}
+
+func profileProxyNames(path string) (string, error) {
+	doc, err := openProfileDocument(path)
+	if err != nil {
+		return "", err
+	}
+	var list strings.Builder
+	if nodes := yamlField(doc.Content[0], "proxies"); nodes != nil && nodes.Kind == yaml.SequenceNode {
+		for _, item := range nodes.Content {
+			name, kind := yamlField(item, "name"), yamlField(item, "type")
+			if name != nil && kind != nil {
+				fmt.Fprintf(&list, "%s  [%s]\n", name.Value, kind.Value)
+			}
+		}
+	}
+	if list.Len() == 0 {
+		return "配置没有内联节点", nil
+	}
+	return list.String(), nil
+}

@@ -587,6 +587,23 @@ func main() {
 		groupMembers := core.NewSignal(cx, "")
 		groupInterval := core.NewSignal(cx, "300")
 		subscriptionRequest := core.NewSignal(cx, "")
+		profileNodeName := core.NewSignal(cx, "")
+		profileNodes := core.NewSignal(cx, "")
+		updateProfileNode := func(action string) {
+			name, path := profileNodeName.Get(), profile.Get()
+			apply := func(text string) {
+				changeLibrary(func(_ context.Context, library *profileLibrary) error {
+					return library.editCopy(path, "节点编辑", func(root *yaml.Node) error {
+						return editProxyNode(root, name, action, text)
+					})
+				}, "已创建并选中节点编辑副本")
+			}
+			if action == "delete" {
+				apply("")
+				return
+			}
+			cx.ReadClipboard(apply)
+		}
 		page := core.Stack{
 			Style: core.Style{FlexGrow: 1, Padding: core.All(24), Gap: 10, Background: palette.Background},
 			Children: []core.Node{
@@ -777,6 +794,18 @@ func main() {
 					}, "已从列表移除")
 				}),
 				input("导出 YAML 的绝对路径", exportPath),
+				action("查看选中配置的内联节点", func() {
+					path := profile.Get()
+					profileNodes.Set("")
+					run(func(context.Context) (string, error) {
+						return profileProxyNames(path)
+					}, profileNodes.Set)
+				}),
+				core.Text{ContentFunc: profileNodes.Get, Style: core.Style{Color: palette.Text}},
+				input("要替换或删除的内联节点名称", profileNodeName),
+				action("从剪贴板 YAML 添加节点", func() { updateProfileNode("add") }),
+				action("用剪贴板 YAML 替换节点", func() { updateProfileNode("replace") }),
+				action("删除指定内联节点", func() { updateProfileNode("delete") }),
 				action("导出选中的配置", func() {
 					path, destination := profile.Get(), exportPath.Get()
 					run(func(context.Context) (string, error) {
