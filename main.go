@@ -104,6 +104,12 @@ func main() {
 			}
 			cx.Post(func() { taskList.Set(summary) })
 		}()
+		moveTaskBy := func(delta int) {
+			number := taskNumber.Get()
+			changeTasks(func(tasks []scheduledTask) ([]scheduledTask, error) {
+				return moveTask(tasks, number, delta)
+			})
+		}
 		control := func(work func(context.Context, controller) (string, error), done func(string)) {
 			getController := activeController
 			run(func(ctx context.Context) (string, error) {
@@ -302,6 +308,20 @@ func main() {
 				action("刷新计划任务和最近结果", func() { changeTasks(nil) }),
 				core.Text{ContentFunc: taskList.Get, Style: core.Style{Color: palette.Text}},
 				input("计划任务编号", taskNumber),
+				action("立即运行指定计划任务", func() {
+					number := taskNumber.Get()
+					run(func(ctx context.Context) (string, error) {
+						return scheduler.runNumber(ctx, number)
+					}, status.Set)
+				}),
+				action("更新指定任务的脚本和 Cron", func() {
+					number, path, expression := taskNumber.Get(), taskScript.Get(), taskCron.Get()
+					changeTasks(func(tasks []scheduledTask) ([]scheduledTask, error) {
+						return editTask(tasks, number, path, expression)
+					})
+				}),
+				action("上移计划任务", func() { moveTaskBy(-1) }),
+				action("下移计划任务", func() { moveTaskBy(1) }),
 				action("切换计划任务启用状态", func() {
 					number := taskNumber.Get()
 					changeTasks(func(tasks []scheduledTask) ([]scheduledTask, error) {

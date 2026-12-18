@@ -27,7 +27,7 @@ type taskScheduler struct {
 	tasks []scheduledTask
 	entries []cron.EntryID
 	engine *cron.Cron
-	last string
+	history []string
 	cancel context.CancelFunc
 	closed bool
 }
@@ -92,12 +92,7 @@ func (scheduler *taskScheduler) install(engine *cron.Cron, ctx context.Context, 
 			if ctx.Err() != nil {
 				return
 			}
-			start := time.Now()
-			message, err := runTaskScript(ctx, task.Path)
-			if err != nil {
-				message = err.Error()
-			}
-			scheduler.last = fmt.Sprintf("%s · %s · %s · %s", start.Format(time.DateTime), filepath.Base(task.Path), time.Since(start).Round(time.Millisecond), message)
+			scheduler.runLocked(ctx, task.Path)
 		})
 		id, err := engine.AddJob(task.Expression, job)
 		if err != nil {
@@ -136,8 +131,8 @@ func (scheduler *taskScheduler) change(edit func([]scheduledTask) ([]scheduledTa
 		}
 		fmt.Fprintf(&result, "%d. %s · %s · %s\n", i+1, filepath.Base(task.Path), task.Expression, next)
 	}
-	if scheduler.last != "" {
-		fmt.Fprintf(&result, "最近运行 · %s", scheduler.last)
+	for i := len(scheduler.history) - 1; i >= 0; i-- {
+		fmt.Fprintf(&result, "运行记录 · %s\n", scheduler.history[i])
 	}
 	if result.Len() == 0 {
 		return "暂无计划任务", nil
@@ -179,6 +174,8 @@ func (scheduler *taskScheduler) close() {
 	}
 }
 
+var taskCronParser = cron.NewParser(cron.Second | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
+
 func appendTask(tasks []scheduledTask, path, expression string) ([]scheduledTask, error) {
 	path, expression = strings.TrimSpace(path), strings.TrimSpace(expression)
 	if len(tasks) >= 100 {
@@ -190,18 +187,85 @@ func appendTask(tasks []scheduledTask, path, expression string) ([]scheduledTask
 	if len(strings.Fields(expression)) != 6 {
 		return nil, errors.New("请输入六段 Cron 表达式")
 	}
+	if _, err := taskCronParser.Parse(expression); err != nil {
+		return nil, fmt.Errorf("Cron 表达式无效：%w", err)
+	}
 	return append(tasks, scheduledTask{Path: path, Expression: expression}), nil
 }
 
 func changeTaskNumber(tasks []scheduledTask, number string, remove bool) ([]scheduledTask, error) {
-	index, err := strconv.Atoi(strings.TrimSpace(number))
-	if err != nil || index < 1 || index > len(tasks) {
-		return nil, errors.New("请输入列表中的计划任务编号")
+	index, err := taskIndex(number, len(tasks))
+	if err != nil {
+		return nil, err
 	}
-	index--
 	if remove {
 		return append(tasks[:index], tasks[index+1:]...), nil
 	}
 	tasks[index].Disabled = !tasks[index].Disabled
+	return tasks, nil
+}
+
+func taskIndex(number string, count int) (int, error) {
+	index, err := strconv.Atoi(strings.TrimSpace(number))
+	if err != nil || index < 1 || index > count {
+		return 0, errors.New("请输入列表中的计划任务编号")
+	}
+	return index - 1, nil
+}
+
+func (scheduler *taskScheduler) runLocked(ctx context.Context, path string) (string, error) {
+	start := time.Now()
+	message, err := runTaskScript(ctx, path)
+	result := message
+	if err != nil {
+		result = err.Error()
+	}
+	record := fmt.Sprintf("%s · %s · %s · %s", start.Format(time.DateTime), filepath.Base(path), time.Since(start).Round(time.Millisecond), result)
+	if len(scheduler.history) == 10 {
+		copy(scheduler.history, scheduler.history[1:])
+		scheduler.history[9] = record
+	} else {
+		scheduler.history = append(scheduler.history, record)
+	}
+	return message, err
+}
+
+func (scheduler *taskScheduler) runNumber(ctx context.Context, number string) (string, error) {
+	scheduler.mu.Lock()
+	defer scheduler.mu.Unlock()
+	if err := scheduler.initLocked(); err != nil {
+		return "", err
+	}
+	index, err := taskIndex(number, len(scheduler.tasks))
+	if err != nil {
+		return "", err
+	}
+	return scheduler.runLocked(ctx, scheduler.tasks[index].Path)
+}
+
+func editTask(tasks []scheduledTask, number, path, expression string) ([]scheduledTask, error) {
+	index, err := taskIndex(number, len(tasks))
+	if err != nil {
+		return nil, err
+	}
+	replacement, err := appendTask(nil, path, expression)
+	if err != nil {
+		return nil, err
+	}
+	replacement[0].Disabled = tasks[index].Disabled
+	tasks[index] = replacement[0]
+	return tasks, nil
+}
+
+func moveTask(tasks []scheduledTask, number string, delta int) ([]scheduledTask, error) {
+	index, err := taskIndex(number, len(tasks))
+	if err != nil {
+		return nil, err
+	}
+	dest := index + delta
+	if dest < 0 || dest >= len(tasks) {
+		return nil, errors.New("任务已到列表边界")
+	}
+	tasks[index], tasks[dest] = tasks[dest], tasks[index]
 	return tasks, nil
 }
