@@ -46,6 +46,7 @@ func main() {
 		ruleBehavior := core.NewSignal(cx, "domain")
 		ruleFormat := core.NewSignal(cx, "yaml")
 		ruleList := core.NewSignal(cx, "")
+		rulePreview := core.NewSignal(cx, "")
 		rulePolicy := core.NewSignal(cx, "DIRECT")
 		pluginPath := core.NewSignal(cx, "")
 		pluginName := core.NewSignal(cx, "")
@@ -482,8 +483,12 @@ func main() {
 							return "", err
 						}
 						return set.preview()
-					}, status.Set)
+					}, func(preview string) {
+						rulePreview.Set(preview)
+						status.Set("规则集预览已更新")
+					})
 				}),
+				core.Text{ContentFunc: rulePreview.Get, Style: core.Style{Color: palette.Text}},
 				input("规则集的目标策略", rulePolicy),
 				action("用规则集生成配置副本", func() {
 					name, policy := ruleName.Get(), rulePolicy.Get()
@@ -549,7 +554,6 @@ func main() {
 						}
 					})
 				}),
-				core.Text{ContentFunc: status.Get, Role: core.RoleStatus, Style: core.Style{FontSize: 14, Color: palette.Text}},
 			},
 		}
 		if runtime.GOOS == "windows" {
@@ -611,6 +615,15 @@ func main() {
 				})
 			}))
 		}
-		return core.Scroll{Style: core.Style{FlexGrow: 1, Background: palette.Background}, Children: []core.Node{page}}
+		return core.Stack{
+			Style: core.Style{FlexGrow: 1, Background: palette.Background},
+			Children: []core.Node{
+				core.Scroll{Style: core.Style{FlexGrow: 1}, Children: []core.Node{page}},
+				core.Text{
+					ContentFunc: status.Get, Role: core.RoleStatus, MaxLines: 3,
+					Style: core.Style{Padding: core.All(12), FontSize: 14, Color: palette.Text},
+				},
+			},
+		}
 	}, nsgo.WindowSize(540, 640))
 }
