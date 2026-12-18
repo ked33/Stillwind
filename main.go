@@ -18,6 +18,9 @@ func main() {
 		source := core.NewSignal(cx, "")
 		script := core.NewSignal(cx, "")
 		profile := core.NewSignal(cx, "")
+		profileName := core.NewSignal(cx, "")
+		profileNumber := core.NewSignal(cx, "")
+		profileList := core.NewSignal(cx, "")
 		var activeController func() (controller, error)
 		groups := core.NewSignal(cx, "")
 		mode := core.NewSignal(cx, "")
@@ -47,6 +50,30 @@ func main() {
 				})
 			}()
 		}
+		changeLibrary := func(change func(context.Context, *profileLibrary) error, message string) {
+			var library profileLibrary
+			run(func(ctx context.Context) (string, error) {
+				var err error
+				library, err = readLibrary()
+				if err != nil {
+					return "", err
+				}
+				if change != nil {
+					if err := change(ctx, &library); err != nil {
+						return "", err
+					}
+					if err := library.save(); err != nil {
+						return "", err
+					}
+				}
+				return message, nil
+			}, func(message string) {
+				profile.Set(library.current())
+				profileList.Set(library.summary())
+				status.Set(message)
+			})
+		}
+		cx.Post(func() { changeLibrary(nil, "请选择或导入配置") })
 		control := func(work func(context.Context, controller) (string, error), done func(string)) {
 			getController := activeController
 			run(func(ctx context.Context) (string, error) {
@@ -87,12 +114,20 @@ func main() {
 					OnChange: script.Set,
 					Style: core.Style{Padding: core.All(8), Color: palette.Text},
 				},
+				input("可选配置名称", profileName),
 				action("导入配置", func() {
-					input, hook := source.Get(), script.Get()
-					run(func(ctx context.Context) (string, error) { return importProfile(ctx, input, hook) }, func(path string) {
-						profile.Set(path)
-						status.Set("已导入配置")
-					})
+					sourceText, hook, name := source.Get(), script.Get(), profileName.Get()
+					changeLibrary(func(ctx context.Context, library *profileLibrary) error {
+						return library.add(ctx, sourceText, hook, name)
+					}, "已导入并选中配置")
+				}),
+				core.Text{ContentFunc: profileList.Get, Style: core.Style{Color: palette.Text}},
+				input("配置编号", profileNumber),
+				action("选中配置", func() {
+					number := profileNumber.Get()
+					changeLibrary(func(_ context.Context, library *profileLibrary) error {
+						return library.selectNumber(number)
+					}, "已选中配置，下次启动时生效")
 				}),
 				action("启动核心", func() {
 					path := profile.Get()
