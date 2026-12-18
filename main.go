@@ -40,6 +40,7 @@ func main() {
 		httpPort := core.NewSignal(cx, "")
 		socksPort := core.NewSignal(cx, "")
 		mixedPort := core.NewSignal(cx, "")
+		restartOnProfileChange := core.NewSignal(cx, false)
 		autoStartCore := core.NewSignal(cx, false)
 		autoStartTUN := core.NewSignal(cx, false)
 		autoSystemProxy := core.NewSignal(cx, false)
@@ -103,6 +104,17 @@ func main() {
 				})
 			}()
 		}
+		var restartWindowsCore func()
+		showProfileLibrary := func(library profileLibrary, message string, restart bool) {
+			previous, current := profile.Get(), library.current()
+			profile.Set(current)
+			profileList.Set(library.summary())
+			status.Set(message)
+			if restart && runtime.GOOS == "windows" && restartOnProfileChange.Get() &&
+				activeExit != nil && current != "" && previous != current {
+				restartWindowsCore()
+			}
+		}
 		changeLibrary := func(change func(context.Context, *profileLibrary) error, message string) {
 			var library profileLibrary
 			run(func(ctx context.Context) (string, error) {
@@ -123,9 +135,7 @@ func main() {
 				}
 				return message, nil
 			}, func(message string) {
-				profile.Set(library.current())
-				profileList.Set(library.summary())
-				status.Set(message)
+				showProfileLibrary(library, message, change != nil)
 			})
 		}
 		changeTasks := func(edit func([]scheduledTask) ([]scheduledTask, error)) {
@@ -296,6 +306,23 @@ func main() {
 		startSelectedCore := func(forceTUN bool) {
 			startKernel(forceTUN, autoSystemProxy.Get(), systemProxyKind.Get(), systemProxyBypass.Get())
 		}
+		restartWindowsCore = func() {
+			path := profile.Get()
+			forceTUN := activeTUN
+			autoProxy, kind, bypass := autoSystemProxy.Get(), systemProxyKind.Get(), systemProxyBypass.Get()
+			run(func(ctx context.Context) (string, error) {
+				if err := kernel.validateProfile(ctx, path); err != nil {
+					return "", err
+				}
+				if enabled, activeKind, activeBypass := kernel.systemProxySettings(); enabled {
+					autoProxy, kind, bypass = true, activeKind, activeBypass
+				}
+				return "已停止旧核心，正在重新启动…", kernel.stop()
+			}, func(message string) {
+				clearActiveCore(message)
+				startKernel(forceTUN, autoProxy, kind, bypass)
+			})
+		}
 		cx.Post(func() {
 			var library profileLibrary
 			var settings connectionSettings
@@ -319,6 +346,7 @@ func main() {
 				status.Set(message)
 				if runtime.GOOS == "windows" {
 					autoStartCore.Set(settings.StartCore)
+					restartOnProfileChange.Set(settings.RestartOnProfileChange)
 					autoStartTUN.Set(settings.ForceTUN)
 					autoSystemProxy.Set(settings.SystemProxy)
 					systemProxyKind.Set(settings.ProxyKind)
@@ -455,9 +483,7 @@ func main() {
 						library, err = readLibrary()
 						return message, err
 					}, func(message string) {
-						profile.Set(library.current())
-						profileList.Set(library.summary())
-						status.Set(message)
+						showProfileLibrary(library, message, true)
 					})
 				}),
 				action("从列表移除选中的配置", func() {
@@ -499,9 +525,7 @@ func main() {
 							}
 							return "已保存 YAML，下次启动时生效", library.replaceCurrentYAML(path, text)
 						}, func(message string) {
-							profile.Set(library.current())
-							profileList.Set(library.summary())
-							status.Set(message)
+							showProfileLibrary(library, message, true)
 						})
 					})
 				}),
@@ -844,23 +868,7 @@ func main() {
 		}
 		if runtime.GOOS == "windows" {
 			page.Children = append(page.Children,
-				action("用选中的配置重启 Windows 核心", func() {
-					path := profile.Get()
-					forceTUN := activeTUN
-					autoProxy, kind, bypass := autoSystemProxy.Get(), systemProxyKind.Get(), systemProxyBypass.Get()
-					run(func(ctx context.Context) (string, error) {
-						if err := kernel.validateProfile(ctx, path); err != nil {
-							return "", err
-						}
-						if enabled, activeKind, activeBypass := kernel.systemProxySettings(); enabled {
-							autoProxy, kind, bypass = true, activeKind, activeBypass
-						}
-						return "已停止旧核心，正在重新启动…", kernel.stop()
-					}, func(message string) {
-						clearActiveCore(message)
-						startKernel(forceTUN, autoProxy, kind, bypass)
-					})
-				}),
+				action("用选中的配置重启 Windows 核心", restartWindowsCore),
 				input("运行时 Windows TUN 网卡名称", tunDevice),
 				input("运行时 Windows TUN 堆栈（system / gvisor / mixed）", tunStack),
 				action("应用运行时 Windows TUN 设置", func() {
@@ -888,9 +896,13 @@ func main() {
 					Label: "自动启动时启用 Windows TUN",
 					Checked: autoStartTUN.Get, OnChange: autoStartTUN.Set,
 				},
+				base.Checkbox{
+					Label: "选中配置变更后重启运行中的 Windows 核心",
+					Checked: restartOnProfileChange.Get, OnChange: restartOnProfileChange.Set,
+				},
 				action("保存 Windows 连接启动设置", func() {
 					settings := connectionSettings{
-						StartCore: autoStartCore.Get(), ForceTUN: autoStartTUN.Get(),
+						StartCore: autoStartCore.Get(), RestartOnProfileChange: restartOnProfileChange.Get(), ForceTUN: autoStartTUN.Get(),
 						SystemProxy: autoSystemProxy.Get(), ProxyKind: systemProxyKind.Get(),
 						ProxyBypass: systemProxyBypass.Get(),
 					}
