@@ -38,6 +38,11 @@ func main() {
 		connectionID := core.NewSignal(cx, "")
 		connections := core.NewSignal(cx, "")
 		logs := core.NewSignal(cx, "")
+		ruleName := core.NewSignal(cx, "")
+		ruleURL := core.NewSignal(cx, "")
+		ruleBehavior := core.NewSignal(cx, "domain")
+		ruleFormat := core.NewSignal(cx, "yaml")
+		ruleList := core.NewSignal(cx, "")
 		var busy bool
 		var kernel coreProcess
 		cx.OnQuit(func(context.Context) {
@@ -345,6 +350,39 @@ func main() {
 						return changeTaskNumber(tasks, number, true)
 					})
 				}),
+				input("规则集名称", ruleName),
+				input("规则集 URL", ruleURL),
+				input("规则行为（domain / ipcidr / classical）", ruleBehavior),
+				input("规则格式（yaml / mrs）", ruleFormat),
+				action("保存并下载规则集", func() {
+					name, address, behavior, format := ruleName.Get(), ruleURL.Get(), ruleBehavior.Get(), ruleFormat.Get()
+					run(func(ctx context.Context) (string, error) {
+						set, err := newRuleSet(name, address, behavior, format)
+						if err != nil {
+							return "", err
+						}
+						return updateRuleSets(func(sets []ruleSet) ([]ruleSet, error) {
+							for _, existing := range sets {
+								if existing.Name == set.Name {
+									return nil, errors.New("此规则集名称已存在")
+								}
+							}
+							if err := set.download(ctx); err != nil {
+								return nil, err
+							}
+							return append(sets, set), nil
+						})
+					}, func(summary string) {
+						ruleList.Set(summary)
+						status.Set("规则集已保存")
+					})
+				}),
+				action("刷新规则集列表", func() {
+					run(func(context.Context) (string, error) {
+						return updateRuleSets(nil)
+					}, ruleList.Set)
+				}),
+				core.Text{ContentFunc: ruleList.Get, Style: core.Style{Color: palette.Text}},
 				action("Sub-Store", func() {
 					cx.OpenURL("https://sub.xream.eu.org/", func(opened bool) {
 						if !opened {
