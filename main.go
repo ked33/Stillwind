@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -29,6 +30,7 @@ func main() {
 		var scheduler taskScheduler
 		subscribeScript := core.NewSignal(cx, "")
 		profile := core.NewSignal(cx, "")
+		runningProfile := core.NewSignal(cx, "")
 		profileName := core.NewSignal(cx, "")
 		exportPath := core.NewSignal(cx, "")
 		profileNumber := core.NewSignal(cx, "")
@@ -255,6 +257,7 @@ func main() {
 			activeExit = nil
 			activeTUN = false
 			activeController = nil
+			runningProfile.Set("")
 			connections.Set("")
 			groups.Set("")
 			status.Set(message)
@@ -288,6 +291,7 @@ func main() {
 				}
 				activeExit = exit
 				activeTUN = forceTUN
+				runningProfile.Set(filepath.Base(path))
 				activeController = sync.OnceValues(func() (controller, error) { return loadController(path) })
 				groups.Set("")
 				status.Set(message)
@@ -553,6 +557,12 @@ func main() {
 						})
 					})
 				}),
+				core.Text{ContentFunc: func() string {
+					if name := runningProfile.Get(); name != "" {
+						return "运行中的配置：" + name
+					}
+					return "核心未运行"
+				}, Style: core.Style{Color: palette.Text}},
 				action("启动核心", func() { startSelectedCore(false) }),
 				action("停止核心", func() {
 					run(func(context.Context) (string, error) {
