@@ -224,7 +224,7 @@ func main() {
 		startWindowsCore := func(ctx context.Context, path string, forceTUN, autoProxy bool, kind, bypass string, onExit func(string)) (string, error) {
 			message, err := kernel.start(ctx, path, forceTUN, onExit)
 			if err == nil && autoProxy {
-				if proxyErr := kernel.enableSystemProxy(kind, bypass); proxyErr != nil {
+				if proxyErr := kernel.enableSystemProxy(ctx, kind, bypass); proxyErr != nil {
 					message += " · 系统代理启用失败：" + proxyErr.Error()
 				} else {
 					message += " · 系统代理已启用"
@@ -826,8 +826,8 @@ func main() {
 				input("系统代理绕过地址（分号分隔，留空沿用系统设置）", systemProxyBypass),
 				action("启用 Windows 系统代理", func() {
 					kind, bypass := systemProxyKind.Get(), systemProxyBypass.Get()
-					run(func(context.Context) (string, error) {
-						return "系统代理已启用", kernel.enableSystemProxy(kind, bypass)
+					run(func(ctx context.Context) (string, error) {
+						return "系统代理已启用", kernel.enableSystemProxy(ctx, kind, bypass)
 					}, status.Set)
 				}),
 				action("恢复 Windows 系统代理", func() {

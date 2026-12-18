@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -127,7 +128,7 @@ func proxyEndpoint(path, kind string) (string, error) {
 	return net.JoinHostPort(host, strconv.Itoa(port)), nil
 }
 
-func (p *coreProcess) enableSystemProxy(kind, bypass string) error {
+func (p *coreProcess) enableSystemProxy(ctx context.Context, kind, bypass string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.cmd == nil {
@@ -140,11 +141,33 @@ func (p *coreProcess) enableSystemProxy(kind, bypass string) error {
 	if err != nil {
 		return err
 	}
-	conn, err := net.DialTimeout("tcp", server, time.Second)
-	if err != nil {
-		return errors.New("Mihomo 代理端口尚未就绪")
+	readyCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	dialer := net.Dialer{Timeout: 500 * time.Millisecond}
+	retry := time.NewTicker(100 * time.Millisecond)
+	defer retry.Stop()
+	for {
+		conn, err := dialer.DialContext(readyCtx, "tcp", server)
+		if err == nil {
+			conn.Close()
+			break
+		}
+		select {
+		case <-p.done:
+			return errors.New("Mihomo 已退出")
+		case <-readyCtx.Done():
+			return errors.New("Mihomo 代理端口尚未就绪")
+		case <-retry.C:
+		}
 	}
-	conn.Close()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case <-p.done:
+		return errors.New("Mihomo 已退出")
+	default:
+	}
 	key, err := registry.OpenKey(registry.CURRENT_USER, internetSettings, registry.QUERY_VALUE|registry.SET_VALUE)
 	if err != nil {
 		return err

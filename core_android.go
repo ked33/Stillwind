@@ -146,7 +146,7 @@ func (p *coreProcess) close() {
 	p.stopLocked()
 }
 
-func (*coreProcess) enableSystemProxy(string, string) error {
+func (*coreProcess) enableSystemProxy(context.Context, string, string) error {
 	return errors.New("Android 通过 VPN 接管设备流量")
 }
 
