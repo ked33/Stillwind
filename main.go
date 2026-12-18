@@ -608,6 +608,10 @@ func main() {
 		catalogQuery := core.NewSignal(cx, "")
 		catalogID := core.NewSignal(cx, "")
 		catalogOutput := core.NewSignal(cx, "")
+		pluginCatalogSource := core.NewSignal(cx, defaultPluginCatalogURL)
+		pluginCatalogQuery := core.NewSignal(cx, "")
+		pluginCatalogID := core.NewSignal(cx, "")
+		pluginCatalogOutput := core.NewSignal(cx, "")
 		page := core.Stack{
 			Style: core.Style{FlexGrow: 1, Padding: core.All(24), Gap: 10, Background: palette.Background},
 			Children: []core.Node{
@@ -1260,6 +1264,28 @@ func main() {
 				}),
 				core.Text{ContentFunc: ruleList.Get, Style: core.Style{Color: palette.Text}},
 				input("插件 JavaScript 路径或 URL", pluginPath),
+				input("插件中心 HTTPS 索引地址", pluginCatalogSource),
+				action("更新指定插件源", func() {
+					source := strings.TrimSpace(pluginCatalogSource.Get())
+					run(func(ctx context.Context) (string, error) {
+						return refreshPluginCatalog(ctx, source)
+					}, pluginCatalogOutput.Set)
+				}),
+				input("在所选插件源搜索名称、标签或 ID", pluginCatalogQuery),
+				action("搜索已缓存的插件索引", func() {
+					source, query := strings.TrimSpace(pluginCatalogSource.Get()), pluginCatalogQuery.Get()
+					run(func(context.Context) (string, error) {
+						return searchPluginCatalog(source, query)
+					}, pluginCatalogOutput.Set)
+				}),
+				core.Text{ContentFunc: pluginCatalogOutput.Get, Style: core.Style{Color: palette.Text}},
+				input("要安装的插件中心条目 ID", pluginCatalogID),
+				action("从所选插件源安装 JavaScript 插件", func() {
+					source, id := strings.TrimSpace(pluginCatalogSource.Get()), pluginCatalogID.Get()
+					changePlugins(func(ctx context.Context, store *pluginLibrary) error {
+						return store.installCatalogPlugin(ctx, source, id)
+					})
+				}),
 				input("可选插件名称", pluginName),
 				action("安装 JavaScript 插件", func() {
 					path, name := pluginPath.Get(), pluginName.Get()

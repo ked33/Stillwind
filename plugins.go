@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,9 @@ type installedPlugin struct {
 	Name     string
 	File     string
 	Source   string
+	Version string
+	CatalogID string
+	CatalogHash string
 	Disabled bool
 	OnGenerate bool
 	OnSubscribe bool
@@ -75,6 +79,10 @@ func (store pluginLibrary) scriptPath(plugin installedPlugin) (string, error) {
 }
 
 func (store *pluginLibrary) install(ctx context.Context, path, name string) error {
+	return store.installWithCatalog(ctx, path, name, pluginCatalogItem{})
+}
+
+func (store *pluginLibrary) installWithCatalog(ctx context.Context, path, name string, entry pluginCatalogItem) error {
 	path = strings.TrimSpace(path)
 	if len(store.plugins) >= 100 {
 		return errors.New("已安装插件达 100 个")
@@ -82,6 +90,9 @@ func (store *pluginLibrary) install(ctx context.Context, path, name string) erro
 	data, filename, err := readPluginSource(ctx, path)
 	if err != nil {
 		return err
+	}
+	if entry.ID != "" && !strings.EqualFold(fmt.Sprintf("%x", sha256.Sum256(data)), entry.Hash) {
+		return errors.New("插件内容与索引 SHA-256 不符")
 	}
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -100,7 +111,7 @@ func (store *pluginLibrary) install(ctx context.Context, path, name string) erro
 		os.Remove(output.Name())
 		return err
 	}
-	store.plugins = append(store.plugins, installedPlugin{Name: name, File: filepath.Base(output.Name()), Source: path})
+	store.plugins = append(store.plugins, installedPlugin{Name: name, File: filepath.Base(output.Name()), Source: path, Version: entry.Version, CatalogID: entry.ID, CatalogHash: entry.Hash})
 	if err := writeJSON(store.manifest, store.plugins); err != nil {
 		os.Remove(output.Name())
 		return err
@@ -223,6 +234,9 @@ func (store pluginLibrary) refreshPlugin(ctx context.Context, plugin installedPl
 	if err != nil {
 		return err
 	}
+	if plugin.CatalogID != "" && !strings.EqualFold(fmt.Sprintf("%x", sha256.Sum256(data)), plugin.CatalogHash) {
+		return errors.New("插件内容已变更，请在插件中心确认新版本")
+	}
 	path, err := store.scriptPath(plugin)
 	if err != nil {
 		return err
@@ -323,4 +337,183 @@ func runScheduledPlugin(ctx context.Context, file string) (string, error) {
 		return store.trigger(ctx, plugin, "onTask")
 	}
 	return "", errors.New("计划任务引用的插件已卸载")
+}
+
+const defaultPluginCatalogURL = "https://raw.githubusercontent.com/GUI-for-Cores/Plugin-Hub/main/plugins/generic.json"
+
+type pluginCatalogItem struct {
+	ID, Name, Version, URL, Description, Hash string
+	Tags []string
+	Deprecated bool
+}
+
+func pluginCatalogPath() (string, error) {
+	path, err := libraryPath()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(path), "plugin-catalogs.json"), nil
+}
+
+func readPluginCatalogs() (map[string][]pluginCatalogItem, error) {
+	catalogs := make(map[string][]pluginCatalogItem)
+	path, err := pluginCatalogPath()
+	if err != nil {
+		return nil, err
+	}
+	file, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return catalogs, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	if err := json.NewDecoder(io.LimitReader(file, 16<<20)).Decode(&catalogs); err != nil {
+		return nil, err
+	}
+	if catalogs == nil {
+		return nil, errors.New("插件中心缓存无效")
+	}
+	return catalogs, nil
+}
+
+func catalogHTTPS(raw string) bool {
+	link, err := url.Parse(raw)
+	return err == nil && link.Scheme == "https" && link.Hostname() != "" && link.User == nil
+}
+
+func refreshPluginCatalog(ctx context.Context, source string) (string, error) {
+	if !catalogHTTPS(source) {
+		return "", errors.New("插件中心源需要 HTTPS URL")
+	}
+	catalogs, err := readPluginCatalogs()
+	if err != nil {
+		return "", err
+	}
+	if _, exists := catalogs[source]; !exists && len(catalogs) >= 8 {
+		return "", errors.New("插件中心最多保留 8 个源")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
+	if err != nil {
+		return "", errors.New("插件中心请求无效")
+	}
+	if req.URL.Hostname() == "api.github.com" {
+		req.Header.Set("Accept", "application/vnd.github.raw+json")
+	}
+	resp, err := profileClient.Do(req)
+	if err != nil {
+		return "", errors.New("插件中心下载失败")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !catalogHTTPS(resp.Request.URL.String()) {
+		return "", fmt.Errorf("插件中心下载失败（HTTP %d）", resp.StatusCode)
+	}
+	const limit = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	var entries []pluginCatalogItem
+	if err != nil || len(data) > limit || json.Unmarshal(data, &entries) != nil || entries == nil {
+		return "", errors.New("插件中心索引无效")
+	}
+	old := make(map[string]pluginCatalogItem)
+	for _, entry := range catalogs[source] {
+		old[entry.ID] = entry
+	}
+	seen := make(map[string]struct{})
+	var added, updated int
+	for _, entry := range entries {
+		if entry.ID == "" || entry.Name == "" {
+			return "", errors.New("插件中心索引缺少 ID 或名称")
+		}
+		if _, duplicate := seen[entry.ID]; duplicate {
+			return "", errors.New("插件中心索引含重复 ID")
+		}
+		seen[entry.ID] = struct{}{}
+		if prior, ok := old[entry.ID]; !ok {
+			added++
+		} else if prior.Version != entry.Version || prior.Hash != entry.Hash || prior.Deprecated != entry.Deprecated {
+			updated++
+		}
+		delete(old, entry.ID)
+	}
+	path, err := pluginCatalogPath()
+	if err != nil {
+		return "", err
+	}
+	catalogs[source] = entries
+	if err := writeJSON(path, catalogs); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("索引共 %d 项，新增 %d 项，移除 %d 项，更新 %d 项", len(entries), added, len(old), updated), nil
+}
+
+func searchPluginCatalog(source, query string) (string, error) {
+	catalogs, err := readPluginCatalogs()
+	if err != nil {
+		return "", err
+	}
+	items, ok := catalogs[source]
+	if !ok {
+		return "", errors.New("请先更新这个插件源")
+	}
+	store, err := openPluginLibrary()
+	if err != nil {
+		return "", err
+	}
+	installed := make(map[string]installedPlugin)
+	for _, plugin := range store.plugins {
+		installed[plugin.CatalogID] = plugin
+	}
+	query = strings.ToLower(strings.TrimSpace(query))
+	var output strings.Builder
+	count := 0
+	for _, item := range items {
+		if !strings.Contains(strings.ToLower(item.ID+" "+item.Name+" "+item.Description+" "+strings.Join(item.Tags, " ")), query) {
+			continue
+		}
+		count++
+		if count > 60 {
+			continue
+		}
+		state := ""
+		if item.Deprecated {
+			state += " · 已废弃"
+		}
+		if plugin, ok := installed[item.ID]; ok {
+			state += " · 已安装 " + plugin.Version
+			if plugin.Version != item.Version {
+				state += " · 版本不同"
+			}
+		}
+		fmt.Fprintf(&output, "%s · %s · %s%s\n", item.ID, item.Name, item.Version, state)
+	}
+	if count == 0 {
+		return "没有匹配的插件", nil
+	}
+	if count > 60 {
+		fmt.Fprintf(&output, "共 %d 项，请缩小搜索范围", count)
+	}
+	return output.String(), nil
+}
+
+func (store *pluginLibrary) installCatalogPlugin(ctx context.Context, source, id string) error {
+	catalogs, err := readPluginCatalogs()
+	if err != nil {
+		return err
+	}
+	for _, item := range catalogs[source] {
+		if item.ID != strings.TrimSpace(id) {
+			continue
+		}
+		if item.Deprecated || !catalogHTTPS(item.URL) || len(item.Hash) != 64 {
+			return errors.New("此条目已废弃或缺少可校验的 HTTPS 下载地址")
+		}
+		for _, plugin := range store.plugins {
+			if plugin.CatalogID == item.ID {
+				return errors.New("此插件已安装")
+			}
+		}
+		return store.installWithCatalog(ctx, item.URL, item.Name, item)
+	}
+	return errors.New("未在所选插件源找到此条目")
 }
