@@ -21,6 +21,8 @@
 
 当前 Android APK 使用测试签名；固定正式签名和跨构建升级尚未验证。未扩展至 macOS、Linux、其他 Windows 架构或 Android ABI。
 
-本轮验证：WASM go/format、Go 语法解析、定向差异检查、Windows DNS 脚本解析和独立源码审查。本机未编译、未运行 Go 测试或实机测试。本轮双端 Actions 结果待推送后按提交 SHA 记录。
+本轮验证：WASM go/format、Go 语法解析、定向差异检查、Windows DNS 脚本解析和独立源码审查。本机未编译、未运行 Go 测试或实机测试。
 
-最近已验证的历史构建是 `72b4525da06882c2385c78ccd665a5c4f359a61c`：[Windows x64 与 Android ARM64](https://github.com/ked33/Stillwind/actions/runs/50231839945)。它不包含本轮新增实现。
+当前已验证的源码提交为 `5599f18389c0fb69db60b7bc12fbb573d0426f1c`：[Windows x64 与 Android ARM64 构建及下载](https://github.com/ked33/Stillwind/actions/runs/50268306263)。两端服务测试、Windows 应用编译和核心打包、Android VPN 描述符测试、原生库编译与 APK 打包均通过；两份产物已上传。
+
+首次构建 `50264999445` 的唯一失败是插件测试按原始文本匹配 emoji；改为解析 YAML 后验证节点名称和协议，兼容合法的 Unicode 转义形式，保留命名导出与 Hook 元数据的验收。
