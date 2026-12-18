@@ -658,7 +658,7 @@ const pluginCompatBootstrap = `
 	const clone=value=>value==null?value:JSON.parse(JSON.stringify(value));
 	Plugins.useProfilesStore=()=>{
 		let snapshot=native.profiles(),known=snapshot.profiles.map(p=>p.id),rows=[];
-		const wrap=record=>{let detail;const load=()=>detail||(detail=native.profileDetail(record.id));return new Proxy(record,{get:(target,key)=>{if(key==='toJSON')return()=>({...target,...(detail||{})});if(key in target)return target[key];return load()[key]},set:(target,key,value)=>{if(key in target)target[key]=value;else load()[key]=value;return true}})};
+		const wrap=record=>{let detail;const load=()=>detail||(detail=native.profileDetail(record.id));return new Proxy(record,{get:(target,key)=>{if(key==='toJSON')return()=>({...detail,...target});if(key in target)return target[key];return load()[key]},set:(target,key,value)=>{if(key in target)target[key]=value;else load()[key]=value;return true}})};
 		rows=snapshot.profiles.map(wrap);
 		const store={get profiles(){return rows},set profiles(value){rows=value},get currentProfile(){return rows.find(row=>row.id===snapshot.currentID)},getProfileById:id=>rows.find(row=>row.id===id),getProfileTemplate:(name='')=>({id:Plugins.sampleID(),name,generalConfig:{},advancedConfig:{mode:'rule'},tunConfig:{},dnsConfig:{},proxyGroupsConfig:[],rulesConfig:[],scriptConfig:{code:''}}),
 		setupProfiles:async()=>{snapshot=native.profiles();known=snapshot.profiles.map(p=>p.id);rows=snapshot.profiles.map(wrap)},saveProfiles:async()=>{await native.saveProfiles(JSON.stringify({profiles:rows,known}));await store.setupProfiles()},

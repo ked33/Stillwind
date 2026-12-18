@@ -102,7 +102,7 @@ func writeJSON(path string, value any) error {
 	if err = errors.Join(err, file.Sync(), file.Close()); err != nil {
 		return err
 	}
-	return os.Rename(file.Name(), path)
+	return replaceAtomicFile(file.Name(), path)
 }
 
 func (library profileLibrary) current() string {

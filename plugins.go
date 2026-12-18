@@ -134,7 +134,9 @@ func openPluginLibrary() (pluginLibrary, error) {
 		return pluginLibrary{}, err
 	}
 	store := pluginLibrary{manifest: filepath.Join(filepath.Dir(path), "plugins", "manifest.json")}
+	pluginManifestMu.Lock()
 	store.plugins, err = readPluginManifest(store.manifest)
+	pluginManifestMu.Unlock()
 	return store, err
 }
 

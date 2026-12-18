@@ -46,12 +46,12 @@ func renderNativePluginComponent(cx *core.Scope, spec nativeComponentSpec, reply
 		if value == nil {
 			value = props["value"]
 		}
-		change := text(props["onChange"])
+		change := text(props["onUpdate:modelValue"])
 		if change == "" {
 			change = text(props["onInput"])
 		}
 		if change == "" {
-			change = text(props["onUpdate:modelValue"])
+			change = text(props["onChange"])
 		}
 		kind := nativeComponentKind(node.Type)
 		var children []core.Node

@@ -69,39 +69,27 @@ func TestPluginHTTPSModulesCacheCancellationAndPolicy(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	previous := pluginModuleHTTPClient
+	previous, previousProfile := pluginModuleHTTPClient, profileClient
 	pluginModuleHTTPClient = server.Client()
-	defer func() { pluginModuleHTTPClient = previous }()
+	profileClient = server.Client()
+	defer func() { pluginModuleHTTPClient, profileClient = previous, previousProfile }()
 	store, err := openPluginLibrary()
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
 	entry := filepath.Join(dir, "entry.js")
-	source := `import {label} from './value.js'; export const onRun=()=>label;`
-	if err := os.WriteFile(entry, []byte(source), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.install(ctx, entry, "https"); err != nil {
+	if err := store.install(ctx, server.URL+"/entry.js", "https"); err != nil {
 		t.Fatal(err)
 	}
 	defer disposePluginRuntimes(ctx)
-	if err := store.commitManifest(func(plugins []installedPlugin) ([]installedPlugin, error) {
-		plugins[0].Source = server.URL + "/entry.js"
-		plugins[0].ModuleBase = ""
-		return plugins, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	path, _ := store.scriptPath(store.plugins[0])
-	forgetPluginRuntime(path)
 	for run := 0; run < 3; run++ {
 		output, err := store.run(ctx, "1")
 		if err != nil || !strings.HasSuffix(output, ` · "HTTPS😀"`) {
 			t.Fatalf("HTTPS module = %q,%v", output, err)
 		}
 	}
-	if requests.Load() != 1 {
+	if requests.Load() != 2 {
 		t.Fatalf("HTTPS dependency cache requests=%d", requests.Load())
 	}
 	if _, err := canonicalPluginModule("http://example.com/a.js", ""); err == nil {
