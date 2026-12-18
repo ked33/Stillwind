@@ -166,6 +166,23 @@ func main() {
 				OnPress: func(core.PressEvent) { fn() },
 			}
 		}
+		startKernel := func(forceTUN bool) {
+			path := profile.Get()
+			run(func(ctx context.Context) (string, error) {
+				return kernel.start(ctx, path, forceTUN, func(message string) {
+					cx.Post(func() {
+						activeController = nil
+						connections.Set("")
+						groups.Set("")
+						status.Set(message)
+					})
+				})
+			}, func(message string) {
+				activeController = sync.OnceValues(func() (controller, error) { return loadController(path) })
+				groups.Set("")
+				status.Set(message)
+			})
+		}
 		page := core.Stack{
 			Style: core.Style{FlexGrow: 1, Padding: core.All(24), Gap: 10, Background: palette.Background},
 			Children: []core.Node{
@@ -244,23 +261,7 @@ func main() {
 						return "已导出 YAML", exportProfile(path, destination)
 					}, status.Set)
 				}),
-				action("启动核心", func() {
-					path := profile.Get()
-					run(func(ctx context.Context) (string, error) {
-						return kernel.start(ctx, path, func(message string) {
-							cx.Post(func() {
-								activeController = nil
-								connections.Set("")
-								groups.Set("")
-								status.Set(message)
-							})
-						})
-					}, func(message string) {
-						activeController = sync.OnceValues(func() (controller, error) { return loadController(path) })
-						groups.Set("")
-						status.Set(message)
-					})
-				}),
+				action("启动核心", func() { startKernel(false) }),
 				action("停止核心", func() {
 					run(func(context.Context) (string, error) {
 						return "已停止", kernel.stop()
@@ -485,6 +486,7 @@ func main() {
 		}
 		if runtime.GOOS == "windows" {
 			page.Children = append(page.Children,
+				action("以 Windows TUN 模式启动", func() { startKernel(true) }),
 				action("用 Mihomo 校验选中的配置", func() {
 					path := profile.Get()
 					run(func(ctx context.Context) (string, error) {

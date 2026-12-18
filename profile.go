@@ -107,15 +107,20 @@ func importProfile(ctx context.Context, source, script, subscribeScript string) 
 	return writeProfile(dir, data)
 }
 
-func validateProfileYAML(data []byte) error {
+func parseProfileYAML(data []byte) (*yaml.Node, error) {
 	if len(data) > maxProfileBytes {
-		return errors.New("配置超过 8 MiB")
+		return nil, errors.New("配置超过 8 MiB")
 	}
 	var fields yaml.Node
 	if err := yaml.Unmarshal(data, &fields); err != nil || len(fields.Content) != 1 || fields.Content[0].Kind != yaml.MappingNode || len(fields.Content[0].Content) == 0 {
-		return errors.New("需要非空的 Mihomo YAML 配置")
+		return nil, errors.New("需要非空的 Mihomo YAML 配置")
 	}
-	return nil
+	return &fields, nil
+}
+
+func validateProfileYAML(data []byte) error {
+	_, err := parseProfileYAML(data)
+	return err
 }
 
 func writeProfile(dir string, data []byte) (string, error) {

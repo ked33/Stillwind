@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"sync"
 	"syscall"
+
+	"golang.org/x/sys/windows"
 )
 
 type coreProcess struct {
@@ -20,7 +22,7 @@ type coreProcess struct {
 	logs coreLog
 }
 
-func (p *coreProcess) start(ctx context.Context, profile string, exited func(string)) (string, error) {
+func (p *coreProcess) start(ctx context.Context, profile string, forceTUN bool, exited func(string)) (string, error) {
 	if profile == "" {
 		return "", errors.New("请先导入配置")
 	}
@@ -36,24 +38,58 @@ func (p *coreProcess) start(ctx context.Context, profile string, exited func(str
 	if err != nil {
 		return "", err
 	}
+	document, err := openProfileDocument(profile)
+	if err != nil {
+		return "", err
+	}
+	enabled, err := tunEnabled(document)
+	if err != nil {
+		return "", err
+	}
+	if (enabled || forceTUN) && !windows.GetCurrentProcessToken().IsElevated() {
+		return "", errors.New("Windows TUN 需要以管理员身份运行 Stillwind")
+	}
+	config := profile
+	var temporary string
+	if forceTUN {
+		data, err := withWindowsTUN(document)
+		if err != nil {
+			return "", err
+		}
+		temporary, err = writeProfile(filepath.Dir(profile), data)
+		if err != nil {
+			return "", err
+		}
+		config = temporary
+	}
+	started := false
+	defer func() {
+		if !started && temporary != "" {
+			_ = os.Remove(temporary)
+		}
+	}()
 	p.logs.clear()
-	if err := p.checkProfile(ctx, binary, profile); err != nil {
+	if err := p.checkProfile(ctx, binary, config); err != nil {
 		return "", err
 	}
 	dir := filepath.Dir(profile)
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	cmd := exec.Command(binary, "-d", dir, "-f", profile)
+	cmd := exec.Command(binary, "-d", dir, "-f", config)
 	cmd.Stdout, cmd.Stderr = &p.logs, &p.logs
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	if err := cmd.Start(); err != nil {
 		return "", err
 	}
+	started = true
 	done := make(chan struct{})
 	p.cmd, p.done, p.profile = cmd, done, profile
 	go func() {
 		err := cmd.Wait()
+		if temporary != "" {
+			_ = os.Remove(temporary)
+		}
 		close(done)
 		p.mu.Lock()
 		defer p.mu.Unlock()
