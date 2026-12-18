@@ -1,0 +1,64 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+func TestGenerateProfile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "profile.yaml")
+	script := filepath.Join(dir, "generate.js")
+	input := []byte("mode: rule\nproxy-groups:\n  - name: Auto\n    use: [remote]\n")
+	if err := os.WriteFile(path, input, 0600); err != nil {
+		t.Fatal(err)
+	}
+	code := "async function onGenerate(config) { await Promise.resolve(); config.mode = 'global'; return config; }"
+	if err := os.WriteFile(script, []byte(code), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	generated, err := importProfile(context.Background(), path, script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if generated == path || filepath.Dir(generated) != dir {
+		t.Fatalf("unexpected generated path %s", generated)
+	}
+	data, err := os.ReadFile(generated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config struct {
+		Mode string
+		Groups []struct{ Use []string } `yaml:"proxy-groups"`
+	}
+	if err := yaml.Unmarshal(data, &config); err != nil {
+		t.Fatal(err)
+	}
+	if config.Mode != "global" || len(config.Groups) != 1 || len(config.Groups[0].Use) != 1 || config.Groups[0].Use[0] != "remote" {
+		t.Fatalf("unexpected config %#v", config)
+	}
+	original, err := os.ReadFile(path)
+	if err != nil || string(original) != string(input) {
+		t.Fatal("original profile changed")
+	}
+}
+
+func TestGenerateProfileInterrupt(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "loop.js")
+	if err := os.WriteFile(script, []byte("function onGenerate(config) { for (;;) {} }"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := generateProfile(ctx, script, []byte("mode: rule")); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected deadline exceeded, got %v", err)
+	}
+}

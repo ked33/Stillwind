@@ -19,7 +19,7 @@ const maxProfileBytes = 8 << 20
 
 var profileClient = &http.Client{Timeout: 30 * time.Second}
 
-func importProfile(ctx context.Context, source string) (string, error) {
+func importProfile(ctx context.Context, source, script string) (string, error) {
 	source = strings.TrimSpace(source)
 	if source == "" {
 		return "", errors.New("请输入配置文件路径或订阅 URL")
@@ -64,18 +64,29 @@ func importProfile(ctx context.Context, source string) (string, error) {
 	if err := yaml.Unmarshal(data, &fields); err != nil || len(fields.Content) != 1 || fields.Content[0].Kind != yaml.MappingNode || len(fields.Content[0].Content) == 0 {
 		return "", errors.New("需要非空的 Mihomo YAML 配置")
 	}
-	if path != "" {
+	script = strings.TrimSpace(script)
+	if script != "" {
+		data, err = generateProfile(ctx, script, data)
+		if err != nil {
+			return "", err
+		}
+	} else if path != "" {
 		return path, nil
 	}
-	base, err := os.UserConfigDir()
-	if err != nil {
-		return "", err
+	var dir string
+	if path != "" {
+		dir = filepath.Dir(path)
+	} else {
+		base, err := os.UserConfigDir()
+		if err != nil {
+			return "", err
+		}
+		dir = filepath.Join(base, "Stillwind", "profiles")
 	}
-	dir := filepath.Join(base, "Stillwind", "profiles")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}
-	file, err := os.CreateTemp(dir, "subscription-*.yaml")
+	file, err := os.CreateTemp(dir, "stillwind-*.yaml")
 	if err != nil {
 		return "", err
 	}

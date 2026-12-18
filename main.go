@@ -13,6 +13,7 @@ func main() {
 		palette := cx.Palette()
 		status := core.NewSignal(cx, "请选择本地 YAML 或完整配置订阅")
 		source := core.NewSignal(cx, "")
+		script := core.NewSignal(cx, "")
 		profile := core.NewSignal(cx, "")
 		var busy bool
 		var kernel coreProcess
@@ -54,9 +55,14 @@ func main() {
 					OnChange: source.Set,
 					Style: core.Style{Padding: core.All(8), Color: palette.Text},
 				},
+				core.Input{
+					Placeholder: "可选 onGenerate JavaScript 文件路径", Value: script.Get,
+					OnChange: script.Set,
+					Style: core.Style{Padding: core.All(8), Color: palette.Text},
+				},
 				action("导入配置", func() {
-					input := source.Get()
-					run(func(ctx context.Context) (string, error) { return importProfile(ctx, input) }, func(path string) {
+					input, hook := source.Get(), script.Get()
+					run(func(ctx context.Context) (string, error) { return importProfile(ctx, input, hook) }, func(path string) {
 						profile.Set(path)
 						status.Set("已导入配置")
 					})
@@ -84,5 +90,5 @@ func main() {
 				core.Text{ContentFunc: status.Get, Role: core.RoleStatus, Style: core.Style{FontSize: 14, Color: palette.Text}},
 			},
 		}
-	}, nsgo.WindowSize(540, 420))
+	}, nsgo.WindowSize(540, 480))
 }
