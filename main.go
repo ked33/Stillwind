@@ -27,6 +27,9 @@ func main() {
 		mode := core.NewSignal(cx, "")
 		group := core.NewSignal(cx, "")
 		node := core.NewSignal(cx, "")
+		testURL := core.NewSignal(cx, "")
+		connectionID := core.NewSignal(cx, "")
+		connections := core.NewSignal(cx, "")
 		logs := core.NewSignal(cx, "")
 		var busy bool
 		var kernel coreProcess
@@ -147,6 +150,7 @@ func main() {
 						return kernel.start(ctx, path, func(message string) {
 							cx.Post(func() {
 								activeController = nil
+								connections.Set("")
 								groups.Set("")
 								status.Set(message)
 							})
@@ -162,6 +166,7 @@ func main() {
 						return "已停止", kernel.stop()
 					}, func(message string) {
 						activeController = nil
+						connections.Set("")
 						groups.Set("")
 						status.Set(message)
 					})
@@ -193,6 +198,32 @@ func main() {
 					})
 				}),
 				core.Text{ContentFunc: groups.Get, Style: core.Style{FontSize: 14, Color: palette.Text}},
+				input("可选测速 URL", testURL),
+				action("测试指定节点延迟", func() {
+					name, target := node.Get(), testURL.Get()
+					control(func(ctx context.Context, api controller) (string, error) {
+						return api.proxyDelay(ctx, name, target)
+					}, status.Set)
+				}),
+				action("刷新连接概览", func() {
+					control(func(ctx context.Context, api controller) (string, error) {
+						return api.connectionSummary(ctx)
+					}, func(summary string) {
+						connections.Set(summary)
+						status.Set("连接概览已刷新")
+					})
+				}),
+				core.Text{ContentFunc: connections.Get, Style: core.Style{FontSize: 14, Color: palette.Text}},
+				input("连接 ID", connectionID),
+				action("关闭指定连接", func() {
+					id := connectionID.Get()
+					control(func(ctx context.Context, api controller) (string, error) {
+						return "连接已关闭", api.closeConnection(ctx, id)
+					}, func(message string) {
+						connections.Set("")
+						status.Set(message)
+					})
+				}),
 				action("Sub-Store", func() {
 					cx.OpenURL("https://sub.xream.eu.org/", func(opened bool) {
 						if !opened {

@@ -163,3 +163,73 @@ func (c controller) groups(ctx context.Context) (string, error) {
 	}
 	return strings.TrimSpace(display.String()), nil
 }
+
+func (c controller) proxyDelay(ctx context.Context, name, target string) (string, error) {
+	if name == "" {
+		return "", errors.New("请输入节点名称")
+	}
+	target = strings.TrimSpace(target)
+	if target == "" {
+		target = "https://www.gstatic.com/generate_204"
+	}
+	parsed, err := url.Parse(target)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil {
+		return "", errors.New("测试地址必须是有效的 HTTP(S) URL")
+	}
+	query := url.Values{"url": {target}, "timeout": {"3000"}}
+	var result struct {
+		Delay int
+	}
+	path := "/proxies/" + url.PathEscape(name) + "/delay?" + query.Encode()
+	if err := c.request(ctx, http.MethodGet, path, "", &result); err != nil {
+		return "", err
+	}
+	if result.Delay <= 0 {
+		return "", errors.New("核心未返回有效延迟")
+	}
+	return fmt.Sprintf("%s · %d ms", name, result.Delay), nil
+}
+
+func (c controller) connectionSummary(ctx context.Context) (string, error) {
+	var result struct {
+		UploadTotal   uint64
+		DownloadTotal uint64
+		Memory        uint64
+		Connections   []struct {
+			ID string
+			Metadata struct {
+				Host          string
+				DestinationIP string
+			}
+			Rule string
+		}
+	}
+	if err := c.request(ctx, http.MethodGet, "/connections", "", &result); err != nil {
+		return "", err
+	}
+	var display strings.Builder
+	fmt.Fprintf(&display, "活动连接 %d · 上传 %d KiB · 下载 %d KiB", len(result.Connections), result.UploadTotal>>10, result.DownloadTotal>>10)
+	if result.Memory > 0 {
+		fmt.Fprintf(&display, " · 内存 %d KiB", result.Memory>>10)
+	}
+	for index, connection := range result.Connections {
+		if index == 20 {
+			fmt.Fprintf(&display, "\n… 另有 %d 条连接", len(result.Connections)-index)
+			break
+		}
+		host := connection.Metadata.Host
+		if host == "" {
+			host = connection.Metadata.DestinationIP
+		}
+		fmt.Fprintf(&display, "\n%s · %s · %s", connection.ID, host, connection.Rule)
+	}
+	return display.String(), nil
+}
+
+func (c controller) closeConnection(ctx context.Context, id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" || strings.ContainsAny(id, "/\\?#%") || id == "." || id == ".." {
+		return errors.New("请输入有效的连接 ID")
+	}
+	return c.request(ctx, http.MethodDelete, "/connections/"+url.PathEscape(id), "", nil)
+}

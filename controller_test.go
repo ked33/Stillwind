@@ -1,0 +1,49 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestControllerDiagnostics(t *testing.T) {
+	const target = "https://example.com/check?a=1&b=2"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-secret" {
+			t.Error("missing controller credentials")
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.EscapedPath() == "/proxies/Node%2FA/delay":
+			if r.URL.Query().Get("url") != target || r.URL.Query().Get("timeout") != "3000" {
+				t.Errorf("unexpected query %q", r.URL.RawQuery)
+			}
+			fmt.Fprint(w, `{"delay":41}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/connections":
+			fmt.Fprint(w, `{"uploadTotal":2048,"downloadTotal":1024,"connections":[{"id":"id-1","metadata":{"destinationIP":"192.0.2.1"},"rule":"Match"}]}`)
+		case r.Method == http.MethodDelete && r.URL.Path == "/connections/id-1":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	api := controller{address: server.URL, secret: "test-secret"}
+	ctx := context.Background()
+	if got, err := api.proxyDelay(ctx, "Node/A", target); err != nil || got != "Node/A · 41 ms" {
+		t.Fatalf("delay = %q, %v", got, err)
+	}
+	if got, err := api.connectionSummary(ctx); err != nil || !strings.Contains(got, "活动连接 1") || !strings.Contains(got, "id-1 · 192.0.2.1 · Match") {
+		t.Fatalf("summary = %q, %v", got, err)
+	}
+	if err := api.closeConnection(ctx, "id-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.closeConnection(ctx, "../configs"); err == nil {
+		t.Fatal("accepted an invalid connection ID")
+	}
+}
