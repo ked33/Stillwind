@@ -167,6 +167,17 @@ func main() {
 				OnPress: func(core.PressEvent) { fn() },
 			}
 		}
+		changeRule := func(operation string) {
+			name := ruleName.Get()
+			run(func(context.Context) (string, error) {
+				return updateRuleSets(func(sets []ruleSet) ([]ruleSet, error) {
+					return editSavedRuleSet(sets, name, operation)
+				})
+			}, func(summary string) {
+				ruleList.Set(summary)
+				status.Set("规则集列表已更新")
+			})
+		}
 		startKernel := func(forceTUN bool) {
 			path := profile.Get()
 			run(func(ctx context.Context) (string, error) {
@@ -415,6 +426,19 @@ func main() {
 							return "", err
 						}
 						return "规则集已更新", set.download(ctx)
+					}, status.Set)
+				}),
+				action("切换指定规则集的启用状态", func() { changeRule("toggle") }),
+				action("上移指定规则集", func() { changeRule("up") }),
+				action("移除指定规则集", func() { changeRule("remove") }),
+				action("预览已下载的规则集", func() {
+					name := ruleName.Get()
+					run(func(context.Context) (string, error) {
+						set, err := findRuleSet(name)
+						if err != nil {
+							return "", err
+						}
+						return set.preview()
 					}, status.Set)
 				}),
 				input("规则集的目标策略", rulePolicy),

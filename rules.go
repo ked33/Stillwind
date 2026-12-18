@@ -23,6 +23,7 @@ type ruleSet struct {
 	Source   string
 	Behavior string
 	Format   string
+	Disabled bool
 }
 
 func ruleSetPath() (string, error) {
@@ -156,7 +157,11 @@ func updateRuleSets(change func([]ruleSet) ([]ruleSet, error)) (string, error) {
 	}
 	var summary strings.Builder
 	for i, set := range sets {
-		fmt.Fprintf(&summary, "%d. %s · %s · %s\n", i+1, set.Name, set.Behavior, set.Format)
+		state := "已启用"
+		if set.Disabled {
+			state = "已停用"
+		}
+		fmt.Fprintf(&summary, "%d. %s · %s · %s · %s\n", i+1, set.Name, set.Behavior, set.Format, state)
 	}
 	return strings.TrimSpace(summary.String()), nil
 }
@@ -188,6 +193,9 @@ func appendYAMLField(mapping *yaml.Node, key string, value *yaml.Node) {
 }
 
 func addRuleProvider(data []byte, set ruleSet, policy string) ([]byte, error) {
+	if set.Disabled {
+		return nil, errors.New("此规则集已停用")
+	}
 	policy = strings.TrimSpace(policy)
 	if policy == "" || strings.ContainsAny(policy, ",\r\n") {
 		return nil, errors.New("请输入有效的目标策略组或内建出站")
@@ -215,7 +223,8 @@ func addRuleProvider(data []byte, set ruleSet, policy string) ([]byte, error) {
 	if err := provider.Encode(struct {
 		Type     string `yaml:"type"`
 		Behavior string `yaml:"behavior"`
-		Format   string `yaml:"format"`
+		Format   string
+	Disabled bool `yaml:"format"`
 		URL      string `yaml:"url"`
 		Path     string `yaml:"path"`
 		Interval int    `yaml:"interval"`
@@ -277,4 +286,65 @@ func (library *profileLibrary) addRuleSetCopy(set ruleSet, policy string) error 
 	library.Profiles = append(library.Profiles, savedProfile{Name: name, Path: copyPath})
 	library.Selected = len(library.Profiles) - 1
 	return nil
+}
+
+func editSavedRuleSet(sets []ruleSet, name, operation string) ([]ruleSet, error) {
+	name = strings.TrimSpace(name)
+	for i, set := range sets {
+		if set.Name != name {
+			continue
+		}
+		switch operation {
+		case "toggle":
+			sets[i].Disabled = !set.Disabled
+		case "remove":
+			sets = append(sets[:i], sets[i+1:]...)
+		case "up":
+			if i == 0 {
+				return nil, errors.New("规则集已在列表顶部")
+			}
+			sets[i-1], sets[i] = sets[i], sets[i-1]
+		}
+		return sets, nil
+	}
+	return nil, errors.New("找不到指定名称的规则集")
+}
+
+func (set ruleSet) preview() (string, error) {
+	path, err := ruleSetPath()
+	if err != nil {
+		return "", err
+	}
+	file, err := os.Open(filepath.Join(filepath.Dir(path), "rules", set.cacheName()))
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	if set.Format == "mrs" {
+		info, err := file.Stat()
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%s · MRS · %d 字节", set.Name, info.Size()), nil
+	}
+	data, err := io.ReadAll(io.LimitReader(file, ruleSetLimit+1))
+	if err != nil {
+		return "", err
+	}
+	if len(data) > ruleSetLimit {
+		return "", errors.New("规则集超过 16 MiB")
+	}
+	var decoded struct{ Payload []string }
+	if err := yaml.Unmarshal(data, &decoded); err != nil || decoded.Payload == nil {
+		return "", errors.New("规则集 YAML 必须包含 payload 列表")
+	}
+	var summary strings.Builder
+	fmt.Fprintf(&summary, "%s · %d 条规则\n", set.Name, len(decoded.Payload))
+	for _, rule := range decoded.Payload[:min(20, len(decoded.Payload))] {
+		if summary.Len()+len(rule) > 4096 {
+			break
+		}
+		fmt.Fprintln(&summary, rule)
+	}
+	return strings.TrimSpace(summary.String()), nil
 }
