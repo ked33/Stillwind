@@ -327,19 +327,32 @@ func (c controller) groupDelays(ctx context.Context, group, target string, timeo
 	return fmt.Sprintf("%d/%d 已测 · %d 可用%s", completed, len(results), available, text.String()), nil
 }
 
+type controllerConnection struct {
+	ID string
+	Metadata struct {
+		Host          string
+		SniffHost     string
+		SourceIP      string
+		SourcePort    string
+		DestinationIP string
+		DestinationPort string
+		Process       string
+		ProcessPath   string
+		Type          string
+		Network       string
+	}
+	Rule string
+	RulePayload string
+	Chains []string
+	Upload uint64
+	Download uint64
+}
+
 type controllerConnections struct {
 	UploadTotal   uint64
 	DownloadTotal uint64
 	Memory        uint64
-	Connections   []struct {
-		ID string
-		Metadata struct {
-			Host          string
-			DestinationIP string
-		}
-		Rule string
-		Chains []string
-	}
+	Connections   []controllerConnection
 }
 
 func (c controller) connections(ctx context.Context) (controllerConnections, error) {
@@ -348,7 +361,7 @@ func (c controller) connections(ctx context.Context) (controllerConnections, err
 	return result, err
 }
 
-func (c controller) connectionSummary(ctx context.Context) (string, error) {
+func (c controller) connectionSummary(ctx context.Context, query string) (string, error) {
 	result, err := c.connections(ctx)
 	if err != nil {
 		return "", err
@@ -358,18 +371,58 @@ func (c controller) connectionSummary(ctx context.Context) (string, error) {
 	if result.Memory > 0 {
 		fmt.Fprintf(&display, " · 内存 %d KiB", result.Memory>>10)
 	}
-	for index, connection := range result.Connections {
-		if index == 20 {
-			fmt.Fprintf(&display, "\n… 另有 %d 条连接", len(result.Connections)-index)
-			break
+	query = strings.ToLower(strings.TrimSpace(query))
+	matches := 0
+	for _, connection := range result.Connections {
+		metadata := connection.Metadata
+		if query != "" && !slices.ContainsFunc([]string{
+			connection.ID, metadata.Host, metadata.SniffHost, metadata.DestinationIP,
+			metadata.SourceIP, metadata.Process, metadata.ProcessPath, connection.Rule,
+			connection.RulePayload, strings.Join(connection.Chains, " "),
+		}, func(value string) bool {
+			return strings.Contains(strings.ToLower(value), query)
+		}) {
+			continue
 		}
-		host := connection.Metadata.Host
+		matches++
+		if matches > 20 {
+			continue
+		}
+		host := metadata.Host
 		if host == "" {
-			host = connection.Metadata.DestinationIP
+			host = metadata.DestinationIP
 		}
 		fmt.Fprintf(&display, "\n%s · %s · %s", connection.ID, host, connection.Rule)
 	}
+	if matches > 20 {
+		fmt.Fprintf(&display, "\n… 另有 %d 条匹配连接", matches-20)
+	} else if matches == 0 && query != "" {
+		display.WriteString("\n没有匹配的活动连接")
+	}
 	return display.String(), nil
+}
+
+func (c controller) connectionDetails(ctx context.Context, id string) (string, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return "", errors.New("请输入连接 ID")
+	}
+	result, err := c.connections(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, connection := range result.Connections {
+		if connection.ID != id {
+			continue
+		}
+		meta := connection.Metadata
+		return fmt.Sprintf("%s\n主机 %s · 嗅探域名 %s\n来源 %s · 目标 %s\n进程 %s · %s\n入站 %s · %s\n规则 %s %s\n代理链 %s\n上传 %d B · 下载 %d B",
+			id, meta.Host, meta.SniffHost, net.JoinHostPort(meta.SourceIP, meta.SourcePort),
+			net.JoinHostPort(meta.DestinationIP, meta.DestinationPort), meta.Process, meta.ProcessPath,
+			meta.Type, meta.Network, connection.Rule, connection.RulePayload,
+			strings.Join(connection.Chains, " → "), connection.Upload, connection.Download), nil
+	}
+	return "", errors.New("此连接已关闭或 ID 不存在")
 }
 
 func (c controller) closeConnection(ctx context.Context, id string) error {

@@ -50,6 +50,7 @@ func main() {
 		delayParallel := core.NewSignal(cx, "4")
 		delayHideUnavailable := core.NewSignal(cx, false)
 		delayResults := core.NewSignal(cx, "")
+		connectionQuery := core.NewSignal(cx, "")
 		connectionID := core.NewSignal(cx, "")
 		connections := core.NewSignal(cx, "")
 		logKeyword := core.NewSignal(cx, "")
@@ -567,9 +568,11 @@ func main() {
 					})
 				}),
 				core.Text{ContentFunc: delayResults.Get, Style: core.Style{Color: palette.Text}},
+				input("搜索活动连接（域名 / IP / 进程 / 规则）", connectionQuery),
 				action("刷新连接概览", func() {
+					query := connectionQuery.Get()
 					control(func(ctx context.Context, api controller) (string, error) {
-						return api.connectionSummary(ctx)
+						return api.connectionSummary(ctx, query)
 					}, func(summary string) {
 						connections.Set(summary)
 						status.Set("连接概览已刷新")
@@ -577,6 +580,15 @@ func main() {
 				}),
 				core.Text{ContentFunc: connections.Get, Style: core.Style{FontSize: 14, Color: palette.Text}},
 				input("连接 ID", connectionID),
+				action("查看指定连接的详情", func() {
+					id := connectionID.Get()
+					control(func(ctx context.Context, api controller) (string, error) {
+						return api.connectionDetails(ctx, id)
+					}, func(details string) {
+						connections.Set(details)
+						status.Set("已读取连接详情")
+					})
+				}),
 				action("关闭指定连接", func() {
 					id := connectionID.Get()
 					control(func(ctx context.Context, api controller) (string, error) {
