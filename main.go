@@ -14,6 +14,7 @@ import (
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
+	"gopkg.in/yaml.v3"
 )
 
 var runVPNWorker func() bool
@@ -558,6 +559,34 @@ func main() {
 				status.Set("Provider 已刷新")
 			})
 		}
+		editSelected := func(label string, fn func(*yaml.Node) error) {
+			path := profile.Get()
+			changeLibrary(func(_ context.Context, library *profileLibrary) error {
+				return library.editCopy(path, label, fn)
+			}, "已创建并选中配置副本：" + label)
+		}
+		matchType := core.NewSignal(cx, "DOMAIN")
+		matchText := core.NewSignal(cx, "")
+		matchNumber := core.NewSignal(cx, "")
+		rulePreview := core.NewSignal(cx, "")
+		editRouting := func(action string) {
+			kind, value, policy := matchType.Get(), matchText.Get(), rulePolicy.Get()
+			number := strings.TrimSpace(matchNumber.Get())
+			editSelected("分流规则", func(root *yaml.Node) error {
+				var line string
+				if action == "insert" || action == "replace" {
+					var err error
+					line, err = buildRule(kind, value, policy)
+					if err != nil {
+						return err
+					}
+				}
+				return editRule(root, number, action, line)
+			})
+		}
+		groupType := core.NewSignal(cx, "select")
+		groupMembers := core.NewSignal(cx, "")
+		groupInterval := core.NewSignal(cx, "300")
 		page := core.Stack{
 			Style: core.Style{FlexGrow: 1, Padding: core.All(24), Gap: 10, Background: palette.Background},
 			Children: []core.Node{
@@ -736,6 +765,22 @@ func main() {
 					}
 					return "核心未运行"
 				}, Style: core.Style{Color: palette.Text}},
+				action("将剪贴板 YAML 混入配置副本（递归合并映射，替换列表）", func() {
+					expected := profile.Get()
+					cx.ReadClipboard(func(text string) {
+						if profile.Get() != expected {
+							status.Set("配置已切换，请重新混入")
+							return
+						}
+						editSelected("混入", func(root *yaml.Node) error {
+							patch, err := parseProfileYAML([]byte(text))
+							if err != nil {
+								return err
+							}
+							return mergeSettings(root, patch.Content[0], 0)
+						})
+					})
+				}),
 				action("启动核心", func() { startSelectedCore(false) }),
 				action("停止核心", func() {
 					if runtime.GOOS == "android" {
@@ -803,6 +848,9 @@ func main() {
 						status.Set(message)
 					})
 				}),
+				input("策略组类型 select / url-test / fallback / load-balance", groupType),
+				input("策略组成员名称，以英文逗号分隔", groupMembers),
+				input("健康检查间隔（秒）", groupInterval),
 				input("代理组名称", group),
 				input("节点名称", node),
 				action("切换节点", func() {
@@ -854,6 +902,13 @@ func main() {
 				action("更新指定规则 Provider", func() { showProviders("rules", true) }),
 				core.Text{ContentFunc: providers.Get, Style: core.Style{Color: palette.Text}},
 				input("可选测速 URL", testURL),
+				action("在配置副本新增或替换同名策略组", func() {
+					name, kind, members := group.Get(), groupType.Get(), groupMembers.Get()
+					target, interval := testURL.Get(), groupInterval.Get()
+					editSelected("策略组", func(root *yaml.Node) error {
+						return upsertGroup(root, name, kind, members, target, interval)
+					})
+				}),
 				action("测试指定节点延迟", func() {
 					name, target := node.Get(), testURL.Get()
 					timeout, _ := strconv.Atoi(strings.TrimSpace(delayTimeout.Get()))
@@ -921,6 +976,35 @@ func main() {
 					})
 				}),
 				core.Text{ContentFunc: detail.Get, Style: core.Style{FontSize: 14, Color: palette.Text}},
+				input("分流类型 DOMAIN / DOMAIN-SUFFIX / IP-CIDR / PROCESS-NAME / GEOIP / GEOSITE 等", matchType),
+				action("从指定连接提取条件", func() {
+					rows := monitor.current
+					if showClosed.Get() {
+						rows = monitor.history()
+					}
+					value, err := ruleFromConnection(rows, connectionID.Get(), strings.ToUpper(strings.TrimSpace(matchType.Get())))
+					if err != nil {
+						status.Set(err.Error())
+						return
+					}
+					matchText.Set(value)
+					status.Set("请核对条件和目标策略后添加")
+				}),
+				input("条件值（域名、IP、进程或规则集名称）", matchText),
+				input("目标策略 DIRECT / REJECT / 代理组名称", rulePolicy),
+				input("规则序号，插入时留空置顶", matchNumber),
+				action("预览从指定序号开始的 50 条规则", func() {
+					path, start := profile.Get(), matchNumber.Get()
+					run(func(context.Context) (string, error) {
+						return previewRouting(path, start)
+					}, rulePreview.Set)
+				}),
+				core.Text{ContentFunc: rulePreview.Get, Style: core.Style{Color: palette.Text}},
+				action("插入规则并生成副本", func() { editRouting("insert") }),
+				action("替换规则并生成副本", func() { editRouting("replace") }),
+				action("上移规则并生成副本", func() { editRouting("up") }),
+				action("下移规则并生成副本", func() { editRouting("down") }),
+				action("删除规则并生成副本", func() { editRouting("delete") }),
 				action("关闭指定连接", func() {
 					id := connectionID.Get()
 					control(func(ctx context.Context, api controller) (string, error) {
