@@ -11,7 +11,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 )
+
+var libraryMu sync.Mutex
 
 type savedProfile struct {
 	Name   string
@@ -210,4 +213,41 @@ func (library *profileLibrary) addClipboard(ctx context.Context, text, script, n
 	library.Profiles = append(library.Profiles, savedProfile{Name: name, Path: path})
 	library.Selected = len(library.Profiles) - 1
 	return nil
+}
+
+func refreshSubscriptions(ctx context.Context) (string, error) {
+	libraryMu.Lock()
+	defer libraryMu.Unlock()
+	library, err := readLibrary()
+	if err != nil {
+		return "", err
+	}
+	var updated, failed int
+	for i := range library.Profiles {
+		if ctx.Err() != nil {
+			break
+		}
+		entry := &library.Profiles[i]
+		link, err := url.Parse(strings.TrimSpace(entry.Source))
+		if err != nil || (link.Scheme != "http" && link.Scheme != "https") {
+			continue
+		}
+		path, err := importProfile(ctx, entry.Source, entry.Script, entry.SubscribeScript)
+		if err != nil {
+			failed++
+			continue
+		}
+		entry.Path = path
+		updated++
+	}
+	if updated > 0 {
+		if err := library.save(); err != nil {
+			return "", err
+		}
+	}
+	message := fmt.Sprintf("订阅更新成功 %d 个，失败 %d 个", updated, failed)
+	if err := ctx.Err(); err != nil {
+		message += " · 已停止剩余下载"
+	}
+	return message, nil
 }

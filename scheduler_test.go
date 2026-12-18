@@ -20,7 +20,7 @@ func TestSchedulerPersistence(t *testing.T) {
 	var scheduler taskScheduler
 	t.Cleanup(scheduler.close)
 	if _, err := scheduler.change(func(tasks []scheduledTask) ([]scheduledTask, error) {
-		return appendTask(tasks, path, "0 0 0 1 1 *")
+		return appendTask(tasks, path, "0 0 0 1 1 *", false)
 	}); err != nil {
 		t.Fatal(err)
 	}

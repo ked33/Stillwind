@@ -69,6 +69,8 @@ func main() {
 			var library profileLibrary
 			run(func(ctx context.Context) (string, error) {
 				var err error
+				libraryMu.Lock()
+				defer libraryMu.Unlock()
 				library, err = readLibrary()
 				if err != nil {
 					return "", err
@@ -194,6 +196,9 @@ func main() {
 						return library.moveCurrent(1)
 					}, "已下移配置")
 				}),
+				action("刷新已保存的配置列表", func() {
+					changeLibrary(nil, "配置列表已刷新")
+				}),
 				action("更新选中的订阅", func() {
 					changeLibrary(func(ctx context.Context, library *profileLibrary) error {
 						return library.refresh(ctx)
@@ -302,7 +307,13 @@ func main() {
 				action("添加 JavaScript 计划任务", func() {
 					path, expression := taskScript.Get(), taskCron.Get()
 					changeTasks(func(tasks []scheduledTask) ([]scheduledTask, error) {
-						return appendTask(tasks, path, expression)
+						return appendTask(tasks, path, expression, false)
+					})
+				}),
+				action("定时更新全部订阅", func() {
+					expression := taskCron.Get()
+					changeTasks(func(tasks []scheduledTask) ([]scheduledTask, error) {
+						return appendTask(tasks, "", expression, true)
 					})
 				}),
 				action("刷新计划任务和最近结果", func() { changeTasks(nil) }),

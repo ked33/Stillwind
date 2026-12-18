@@ -20,10 +20,13 @@ type scheduledTask struct {
 	Path string
 	Expression string
 	Disabled bool
+	RefreshSubscriptions bool
 }
 
 type taskScheduler struct {
 	mu sync.Mutex
+	running sync.Mutex
+	historyMu sync.Mutex
 	tasks []scheduledTask
 	entries []cron.EntryID
 	engine *cron.Cron
@@ -85,14 +88,10 @@ func (scheduler *taskScheduler) install(engine *cron.Cron, ctx context.Context, 
 			continue
 		}
 		job := cron.FuncJob(func() {
-			if !scheduler.mu.TryLock() {
-				return
-			}
-			defer scheduler.mu.Unlock()
 			if ctx.Err() != nil {
 				return
 			}
-			scheduler.runLocked(ctx, task.Path)
+			scheduler.runTask(ctx, task)
 		})
 		id, err := engine.AddJob(task.Expression, job)
 		if err != nil {
@@ -129,11 +128,13 @@ func (scheduler *taskScheduler) change(edit func([]scheduledTask) ([]scheduledTa
 				next = entry.Next.Format(time.DateTime)
 			}
 		}
-		fmt.Fprintf(&result, "%d. %s · %s · %s\n", i+1, filepath.Base(task.Path), task.Expression, next)
+		fmt.Fprintf(&result, "%d. %s · %s · %s\n", i+1, task.name(), task.Expression, next)
 	}
+	scheduler.historyMu.Lock()
 	for i := len(scheduler.history) - 1; i >= 0; i-- {
 		fmt.Fprintf(&result, "运行记录 · %s\n", scheduler.history[i])
 	}
+	scheduler.historyMu.Unlock()
 	if result.Len() == 0 {
 		return "暂无计划任务", nil
 	}
@@ -176,12 +177,12 @@ func (scheduler *taskScheduler) close() {
 
 var taskCronParser = cron.NewParser(cron.Second | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
 
-func appendTask(tasks []scheduledTask, path, expression string) ([]scheduledTask, error) {
+func appendTask(tasks []scheduledTask, path, expression string, refresh bool) ([]scheduledTask, error) {
 	path, expression = strings.TrimSpace(path), strings.TrimSpace(expression)
 	if len(tasks) >= 100 {
 		return nil, errors.New("计划任务已达 100 条")
 	}
-	if !filepath.IsAbs(path) {
+	if !refresh && !filepath.IsAbs(path) {
 		return nil, errors.New("请输入任务脚本的绝对路径")
 	}
 	if len(strings.Fields(expression)) != 6 {
@@ -190,7 +191,7 @@ func appendTask(tasks []scheduledTask, path, expression string) ([]scheduledTask
 	if _, err := taskCronParser.Parse(expression); err != nil {
 		return nil, fmt.Errorf("Cron 表达式无效：%w", err)
 	}
-	return append(tasks, scheduledTask{Path: path, Expression: expression}), nil
+	return append(tasks, scheduledTask{Path: path, Expression: expression, RefreshSubscriptions: refresh}), nil
 }
 
 func changeTaskNumber(tasks []scheduledTask, number string, remove bool) ([]scheduledTask, error) {
@@ -213,14 +214,31 @@ func taskIndex(number string, count int) (int, error) {
 	return index - 1, nil
 }
 
-func (scheduler *taskScheduler) runLocked(ctx context.Context, path string) (string, error) {
+func (scheduler *taskScheduler) runTask(ctx context.Context, task scheduledTask) (string, error) {
+	if !scheduler.running.TryLock() {
+		return "", errors.New("已有计划任务正在运行")
+	}
+	defer scheduler.running.Unlock()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	start := time.Now()
-	message, err := runTaskScript(ctx, path)
+	var message string
+	var err error
+	if task.RefreshSubscriptions {
+		batch, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		defer cancel()
+		message, err = refreshSubscriptions(batch)
+	} else {
+		message, err = runTaskScript(ctx, task.Path)
+	}
 	result := message
 	if err != nil {
 		result = err.Error()
 	}
-	record := fmt.Sprintf("%s · %s · %s · %s", start.Format(time.DateTime), filepath.Base(path), time.Since(start).Round(time.Millisecond), result)
+	record := fmt.Sprintf("%s · %s · %s · %s", start.Format(time.DateTime), task.name(), time.Since(start).Round(time.Millisecond), result)
+	scheduler.historyMu.Lock()
+	defer scheduler.historyMu.Unlock()
 	if len(scheduler.history) == 10 {
 		copy(scheduler.history, scheduler.history[1:])
 		scheduler.history[9] = record
@@ -231,16 +249,24 @@ func (scheduler *taskScheduler) runLocked(ctx context.Context, path string) (str
 }
 
 func (scheduler *taskScheduler) runNumber(ctx context.Context, number string) (string, error) {
-	scheduler.mu.Lock()
-	defer scheduler.mu.Unlock()
-	if err := scheduler.initLocked(); err != nil {
-		return "", err
-	}
-	index, err := taskIndex(number, len(scheduler.tasks))
+	task, err := scheduler.taskByNumber(number)
 	if err != nil {
 		return "", err
 	}
-	return scheduler.runLocked(ctx, scheduler.tasks[index].Path)
+	return scheduler.runTask(ctx, task)
+}
+
+func (scheduler *taskScheduler) taskByNumber(number string) (scheduledTask, error) {
+	scheduler.mu.Lock()
+	defer scheduler.mu.Unlock()
+	if err := scheduler.initLocked(); err != nil {
+		return scheduledTask{}, err
+	}
+	index, err := taskIndex(number, len(scheduler.tasks))
+	if err != nil {
+		return scheduledTask{}, err
+	}
+	return scheduler.tasks[index], nil
 }
 
 func editTask(tasks []scheduledTask, number, path, expression string) ([]scheduledTask, error) {
@@ -248,7 +274,7 @@ func editTask(tasks []scheduledTask, number, path, expression string) ([]schedul
 	if err != nil {
 		return nil, err
 	}
-	replacement, err := appendTask(nil, path, expression)
+	replacement, err := appendTask(nil, path, expression, tasks[index].RefreshSubscriptions)
 	if err != nil {
 		return nil, err
 	}
@@ -268,4 +294,11 @@ func moveTask(tasks []scheduledTask, number string, delta int) ([]scheduledTask,
 	}
 	tasks[index], tasks[dest] = tasks[dest], tasks[index]
 	return tasks, nil
+}
+
+func (task scheduledTask) name() string {
+	if task.RefreshSubscriptions {
+		return "更新全部订阅"
+	}
+	return filepath.Base(task.Path)
 }
