@@ -30,6 +30,13 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - uses: actions/checkout@v5
+        with:
+          repository: nsgo-dev/nsgo
+          ref: e909f3b96f490e5cbe84d2fb950d1c2a0921bebb
+          path: .nsgo/upstream
+          persist-credentials: false
+      - run: go mod edit -replace github.com/nsgo-dev/nsgo=./.nsgo/upstream
       - run: go run github.com/nsgo-dev/nsgo/cmd/nsgo build -target ${{ matrix.target }}
       - name: Bundle Mihomo
         if: matrix.target == 'windows_x64'
