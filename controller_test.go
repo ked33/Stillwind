@@ -37,8 +37,17 @@ func TestControllerDiagnostics(t *testing.T) {
 	if got, err := api.proxyDelay(ctx, "Node/A", target); err != nil || got != "Node/A · 41 ms" {
 		t.Fatalf("delay = %q, %v", got, err)
 	}
-	if got, err := api.connectionSummary(ctx, ""); err != nil || !strings.Contains(got, "活动连接 1") || !strings.Contains(got, "id-1 · 192.0.2.1 · Match") {
+	if got, err := api.connectionSummary(ctx, "", ""); err != nil || !strings.Contains(got, "活动连接 1") || !strings.Contains(got, "id-1 · 192.0.2.1 · Match") {
 		t.Fatalf("summary = %q, %v", got, err)
+	}
+	if got, err := api.connectionSummary(ctx, "match", "download"); err != nil || !strings.Contains(got, "id-1") {
+		t.Fatalf("filtered summary = %q, %v", got, err)
+	}
+	if got, err := api.connectionSummary(ctx, "missing", ""); err != nil || strings.Contains(got, "id-1") {
+		t.Fatalf("unmatched summary = %q, %v", got, err)
+	}
+	if got, err := api.connectionDetails(ctx, "id-1"); err != nil || !strings.Contains(got, "192.0.2.1") {
+		t.Fatalf("connection details = %q, %v", got, err)
 	}
 	if err := api.closeConnection(ctx, "id-1"); err != nil {
 		t.Fatal(err)

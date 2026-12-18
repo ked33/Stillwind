@@ -51,6 +51,7 @@ func main() {
 		delayHideUnavailable := core.NewSignal(cx, false)
 		delayResults := core.NewSignal(cx, "")
 		connectionQuery := core.NewSignal(cx, "")
+		connectionOrder := core.NewSignal(cx, "")
 		connectionID := core.NewSignal(cx, "")
 		connections := core.NewSignal(cx, "")
 		logKeyword := core.NewSignal(cx, "")
@@ -569,10 +570,11 @@ func main() {
 				}),
 				core.Text{ContentFunc: delayResults.Get, Style: core.Style{Color: palette.Text}},
 				input("搜索活动连接（域名 / IP / 进程 / 规则）", connectionQuery),
+				input("连接排序（upload / download，留空使用核心顺序）", connectionOrder),
 				action("刷新连接概览", func() {
-					query := connectionQuery.Get()
+					query, order := connectionQuery.Get(), connectionOrder.Get()
 					control(func(ctx context.Context, api controller) (string, error) {
-						return api.connectionSummary(ctx, query)
+						return api.connectionSummary(ctx, query, order)
 					}, func(summary string) {
 						connections.Set(summary)
 						status.Set("连接概览已刷新")

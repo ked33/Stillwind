@@ -361,7 +361,13 @@ func (c controller) connections(ctx context.Context) (controllerConnections, err
 	return result, err
 }
 
-func (c controller) connectionSummary(ctx context.Context, query string) (string, error) {
+func (c controller) connectionSummary(ctx context.Context, query, order string) (string, error) {
+	order = strings.ToLower(strings.TrimSpace(order))
+	switch order {
+	case "", "upload", "download":
+	default:
+		return "", errors.New("连接排序请输入 upload 或 download，留空使用核心顺序")
+	}
 	result, err := c.connections(ctx)
 	if err != nil {
 		return "", err
@@ -370,6 +376,15 @@ func (c controller) connectionSummary(ctx context.Context, query string) (string
 	fmt.Fprintf(&display, "活动连接 %d · 上传 %d KiB · 下载 %d KiB", len(result.Connections), result.UploadTotal>>10, result.DownloadTotal>>10)
 	if result.Memory > 0 {
 		fmt.Fprintf(&display, " · 内存 %d KiB", result.Memory>>10)
+	}
+	if order != "" {
+		sort.SliceStable(result.Connections, func(i, j int) bool {
+			left, right := result.Connections[i], result.Connections[j]
+			if order == "upload" {
+				return left.Upload > right.Upload
+			}
+			return left.Download > right.Download
+		})
 	}
 	query = strings.ToLower(strings.TrimSpace(query))
 	matches := 0
