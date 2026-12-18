@@ -37,11 +37,32 @@ jobs:
           path: .nsgo/upstream
           persist-credentials: false
       - run: go mod edit -replace github.com/nsgo-dev/nsgo=./.nsgo/upstream
+      - name: Stamp application version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=0.1.0
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          fi
+          printf 'package main\nfunc init() { appVersion = "%s"; appRevision = "%s" }\n' "$version" "$GITHUB_SHA" > build_stamp.go
+      - name: Format Go source
+        shell: bash
+        run: gofmt -w *.go
       - name: Test Go services
-        run: go test data_dir.go profile.go script.go script_test.go controller.go controller_test.go editor.go editor_test.go library.go scheduler.go scheduler_test.go rules.go rules_test.go plugins.go plugins_test.go tun_profile.go tun_profile_test.go vpn_profile.go vpn_profile_test.go
+        shell: bash
+        run: |
+          set -euo pipefail
+          sources=(data_dir.go profile.go script.go script_test.go controller.go controller_test.go editor.go editor_test.go library.go scheduler.go scheduler_test.go rules.go rules_test.go plugins.go plugins_test.go plugin_host.go plugin_host_test.go plugin_host_extended.go plugin_host_extended_test.go tun_profile.go tun_profile_test.go vpn_profile.go vpn_profile_test.go share_links.go share_links_test.go migration.go migration_test.go backup.go backup_test.go native_settings.go native_settings_test.go locales.go locales_test.go desktop_settings.go desktop_test.go windows_tools.go windows_tools_test.go update.go update_test.go app_update.go app_update_other.go core_launch.go deep_link.go)
+          if [[ "${{ matrix.target }}" == windows_x64 ]]; then
+            sources+=(plugin_process_windows.go)
+          else
+            sources+=(plugin_process_other.go)
+          fi
+          go test "${sources[@]}"
       - name: Test VPN descriptor exchange on Linux
         if: matrix.target == 'android_arm64'
-        run: go test data_dir.go profile.go script.go library.go plugins.go rules.go vpn_profile.go vpn_transport_unix.go vpn_transport_unix_test.go
+        run: go test data_dir.go profile.go script.go library.go plugins.go plugin_host.go plugin_host_extended.go plugin_process_other.go rules.go native_settings.go locales.go share_links.go vpn_profile.go vpn_transport_unix.go vpn_transport_unix_test.go
       - name: Build Windows application
         if: matrix.target == 'windows_x64'
         run: go run github.com/nsgo-dev/nsgo/cmd/nsgo build -target windows_x64
@@ -103,3 +124,28 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.path }}
           if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Stillwind-windows-x64
+          path: windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: Stillwind-android-arm64
+          path: android
+      - name: Publish tested platform packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd windows && zip -r ../Stillwind-windows-x64.zip .)
+          cp android/Stillwind-android-arm64.apk Stillwind-android-arm64.apk
+          sha256sum Stillwind-windows-x64.zip Stillwind-android-arm64.apk > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes Stillwind-windows-x64.zip Stillwind-android-arm64.apk SHA256SUMS

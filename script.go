@@ -8,9 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"reflect"
 	"strings"
-	"time"
 
 	"github.com/dop251/goja"
 	"gopkg.in/yaml.v3"
@@ -85,58 +83,7 @@ func runJavaScript(ctx context.Context, path, hook, input string, task, optional
 		return nil, errors.New("JavaScript 文件超过 1 MiB")
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	vm := goja.New()
-	stopInterrupt := context.AfterFunc(ctx, func() { vm.Interrupt(ctx.Err()) })
-	defer stopInterrupt()
-	if err := registerPluginTools(vm); err != nil {
-		return nil, err
-	}
-	var result goja.Value
-	if task {
-		result, err = vm.RunScript("task.js", "(async function(){\n"+string(script)+"\n})()")
-	} else {
-		if err := vm.Set("__stillwindConfig", input); err != nil {
-			return nil, err
-		}
-		if _, err := vm.RunScript("plugin.js", string(script)); err != nil {
-			return nil, scriptExecutionError(ctx, hook)
-		}
-		result, err = vm.RunString(hook + "(JSON.parse(__stillwindConfig))")
-	}
-	if err != nil {
-		return nil, scriptExecutionError(ctx, hook)
-	}
-	if object, ok := result.(*goja.Object); ok && object.ExportType() == reflect.TypeFor[*goja.Promise]() {
-		promise := object.Export().(*goja.Promise)
-		switch promise.State() {
-		case goja.PromiseStateFulfilled:
-			result = promise.Result()
-		case goja.PromiseStateRejected:
-			return nil, fmt.Errorf("%s Promise 执行失败", hook)
-		default:
-			return nil, fmt.Errorf("%s Promise 尚未完成", hook)
-		}
-	}
-	if err := vm.Set("__stillwindResult", result); err != nil {
-		return nil, err
-	}
-	encoded, err := vm.RunString("JSON.stringify(__stillwindResult)")
-	if err != nil {
-		return nil, scriptExecutionError(ctx, hook)
-	}
-	if goja.IsUndefined(encoded) {
-		if optionalResult {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("%s 必须返回一个值", hook)
-	}
-	output := encoded.String()
-	if len(output) > maxProfileBytes {
-		return nil, fmt.Errorf("%s 输出超过 8 MiB", hook)
-	}
-	return []byte(output), nil
+	return executePluginScript(ctx, path, script, hook, input, task, optionalResult)
 }
 
 func scriptExecutionError(ctx context.Context, hook string) error {
@@ -189,8 +136,12 @@ func processSubscription(ctx context.Context, path string, data []byte) ([]byte,
 }
 
 func validatePluginScript(data []byte) error {
-	if _, err := goja.Compile("plugin.js", string(data), false); err != nil {
-		return errors.New("插件不是有效的 JavaScript 脚本")
+	source, err := normalizePluginSource(string(data))
+	if err != nil {
+		return err
+	}
+	if _, err := goja.Compile("plugin.js", source, false); err != nil {
+		return errors.New("插件不是有效的自包含 JavaScript 脚本（不支持外部 import）")
 	}
 	return nil
 }

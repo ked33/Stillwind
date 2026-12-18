@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -10,16 +11,17 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/windows"
+	"gopkg.in/yaml.v3"
 )
 
 type coreProcess struct {
-	mu sync.Mutex
-	cmd *exec.Cmd
-	done chan struct{}
-	closed bool
+	mu      sync.Mutex
+	cmd     *exec.Cmd
+	done    chan struct{}
+	closed  bool
 	profile string
-	proxy *proxyLease
-	logs coreLog
+	proxy   *proxyLease
+	logs    coreLog
 }
 
 func (p *coreProcess) start(ctx context.Context, profile string, forceTUN bool, exited func(string)) (string, error) {
@@ -42,6 +44,17 @@ func (p *coreProcess) start(ctx context.Context, profile string, forceTUN bool, 
 	if err != nil {
 		return "", err
 	}
+	before, err := yaml.Marshal(document)
+	if err != nil {
+		return "", err
+	}
+	if err := prepareCoreDocument(ctx, profile, document); err != nil {
+		return "", err
+	}
+	after, err := yaml.Marshal(document)
+	if err != nil {
+		return "", err
+	}
 	enabled, err := tunEnabled(document)
 	if err != nil {
 		return "", err
@@ -51,8 +64,12 @@ func (p *coreProcess) start(ctx context.Context, profile string, forceTUN bool, 
 	}
 	config := profile
 	var temporary string
-	if forceTUN {
-		data, err := withWindowsTUN(document)
+	if forceTUN || !bytes.Equal(before, after) {
+		data := after
+		var err error
+		if forceTUN {
+			data, err = withWindowsTUN(document)
+		}
 		if err != nil {
 			return "", err
 		}
@@ -75,11 +92,16 @@ func (p *coreProcess) start(ctx context.Context, profile string, forceTUN bool, 
 	if err := p.checkProfile(ctx, binary, config); err != nil {
 		return "", err
 	}
+	settings, err := readCoreLaunchSettings()
+	if err != nil {
+		return "", err
+	}
 	dir := filepath.Dir(profile)
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	cmd := exec.Command(binary, "-d", dir, "-f", config)
+	applyCoreLaunchSettings(cmd, settings)
 	cmd.Stdout, cmd.Stderr = &p.logs, &p.logs
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	if err := cmd.Start(); err != nil {
@@ -87,7 +109,7 @@ func (p *coreProcess) start(ctx context.Context, profile string, forceTUN bool, 
 	}
 	started = true
 	done := make(chan struct{})
-	p.cmd, p.done, p.profile = cmd, done, profile
+	p.cmd, p.done, p.profile = cmd, done, config
 	go func() {
 		err := cmd.Wait()
 		if temporary != "" {
@@ -144,6 +166,12 @@ func (p *coreProcess) logSnapshot() string { return p.logs.snapshot() }
 
 func (p *coreProcess) clearLogs() { p.logs.clear() }
 
+func (p *coreProcess) runningController() (controller, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return loadController(p.profile)
+}
+
 func mihomoBinary() (string, error) {
 	app, err := os.Executable()
 	if err != nil {
@@ -154,6 +182,11 @@ func mihomoBinary() (string, error) {
 
 func (p *coreProcess) checkProfile(ctx context.Context, binary, profile string) error {
 	check := exec.CommandContext(ctx, binary, "-d", filepath.Dir(profile), "-f", profile, "-t")
+	settings, err := readCoreLaunchSettings()
+	if err != nil {
+		return err
+	}
+	applyCoreLaunchSettings(check, settings)
 	check.Stdout, check.Stderr = &p.logs, &p.logs
 	check.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	if err := check.Run(); err != nil {

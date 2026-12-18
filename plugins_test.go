@@ -114,3 +114,92 @@ func TestPluginImportAndScheduledHook(t *testing.T) {
 		t.Fatal("ran a disabled plugin from a saved task")
 	}
 }
+
+func TestPluginManifestMergesConcurrentManagementAndStatus(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("APPDATA", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	file := filepath.Join(dir, "merge.js")
+	if err := os.WriteFile(file, []byte(`const onRun = () => 0;`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := openPluginLibrary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := initial.install(ctx, file, "initial"); err != nil {
+		t.Fatal(err)
+	}
+	defer disposePluginRuntimes(ctx)
+	initialFile := initial.plugins[0].File
+	const workers = 18
+	ready, start, done := make(chan struct{}, workers), make(chan struct{}), make(chan error, workers)
+	for worker := 0; worker < workers; worker++ {
+		go func(worker int) {
+			store, err := openPluginLibrary()
+			ready <- struct{}{}
+			<-start
+			if err != nil {
+				done <- err
+				return
+			}
+			switch worker % 3 {
+			case 0:
+				for round := 0; round < 20 && err == nil; round++ {
+					err = store.saveStatus(initialFile, 7)
+				}
+			case 1:
+				err = store.configureSettings(ctx, "1", `{"Label":"persist"}`)
+				if err == nil {
+					err = store.configureHooks("1", "onStartup")
+				}
+			case 2:
+				err = store.install(ctx, file, fmt.Sprintf("added-%d", worker))
+			}
+			done <- err
+		}(worker)
+	}
+	for worker := 0; worker < workers; worker++ {
+		<-ready
+	}
+	close(start)
+	for worker := 0; worker < workers; worker++ {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	fresh, err := openPluginLibrary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fresh.plugins) != 7 {
+		t.Fatalf("concurrent installs lost: %d", len(fresh.plugins))
+	}
+	index, err := findPluginFile(fresh.plugins, initialFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plugin := fresh.plugins[index]
+	if plugin.Status != 7 || plugin.Settings["Label"] != "persist" || len(plugin.Triggers) != 1 || plugin.Triggers[0] != "onStartup" {
+		t.Fatalf("management/status fields were overwritten: %#v", plugin)
+	}
+	// Remove from the original one-item snapshot after other plugins arrived.
+	// A late status write must neither restore that item nor discard additions.
+	if err := initial.changeContext(ctx, "1", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := initial.saveStatus(initialFile, 9); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err = openPluginLibrary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fresh.plugins) != 6 {
+		t.Fatalf("stale removal/status changed other plugins: %d", len(fresh.plugins))
+	}
+	if _, err := findPluginFile(fresh.plugins, initialFile); err == nil {
+		t.Fatal("removed plugin was restored")
+	}
+}

@@ -40,9 +40,17 @@ func init() {
 		if _, err := kernel.startAndroid(ctx, path, socket, func(string) { close(done) }); err != nil {
 			return true
 		}
+		kernel.mu.Lock()
+		controllerData := append([]byte(nil), kernel.controllerData...)
+		kernel.mu.Unlock()
+		preparedPath, err := writeProfile(filepath.Dir(path), controllerData)
+		if err != nil {
+			return true
+		}
+		defer os.Remove(preparedPath)
 		ready := filepath.Join(os.Getenv("NSGO_CACHE_DIR"), socket)
 		defer os.Remove(ready + ".tmp")
-		if os.WriteFile(ready+".tmp", []byte(path), 0600) != nil || os.Rename(ready+".tmp", ready) != nil {
+		if os.WriteFile(ready+".tmp", []byte(preparedPath), 0600) != nil || os.Rename(ready+".tmp", ready) != nil {
 			return true
 		}
 		defer os.Remove(ready)
@@ -59,9 +67,10 @@ func init() {
 }
 
 type coreProcess struct {
-	mu sync.Mutex
-	link *vpnTransport
-	closed bool
+	mu             sync.Mutex
+	link           *vpnTransport
+	closed         bool
+	controllerData []byte
 }
 
 func (p *coreProcess) start(context.Context, string, bool, func(string)) (string, error) {
@@ -79,6 +88,9 @@ func (p *coreProcess) startAndroid(ctx context.Context, profile, socket string, 
 	}
 	document, err := openProfileDocument(profile)
 	if err != nil {
+		return "", err
+	}
+	if err := prepareCoreDocument(ctx, profile, document); err != nil {
 		return "", err
 	}
 	options, err := readAndroidTUNOptions(document)
@@ -120,6 +132,7 @@ func (p *coreProcess) startAndroid(ctx context.Context, profile, socket string, 
 		return "", errors.New("Mihomo 未成功接入 TUN")
 	}
 	p.link = link
+	p.controllerData = append([]byte(nil), data...)
 	transferred = true
 	go func() {
 		link.waitForDisconnect()
@@ -157,6 +170,7 @@ func (p *coreProcess) stopLocked() {
 	}
 	link := p.link
 	p.link = nil
+	p.controllerData = nil
 	link.close()
 	executor.Shutdown()
 	androidVPNLink.Store(nil)
@@ -176,6 +190,12 @@ func (p *coreProcess) close() {
 	p.stopLocked()
 }
 
+func (p *coreProcess) runningController() (controller, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return loadControllerBytes(p.controllerData)
+}
+
 func (*coreProcess) enableSystemProxy(context.Context, string, string) error {
 	return errors.New("Android 通过 VPN 接管设备流量")
 }
@@ -185,7 +205,7 @@ func (*coreProcess) disableSystemProxy() error {
 }
 
 func (*coreProcess) logSnapshot() string { return "" }
-func (*coreProcess) clearLogs() {}
+func (*coreProcess) clearLogs()          {}
 
 func (*coreProcess) validateProfile(ctx context.Context, path string) error {
 	if err := ctx.Err(); err != nil {

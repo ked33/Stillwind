@@ -17,30 +17,30 @@ import (
 )
 
 type scheduledTask struct {
-	Path string
-	Expression string
-	Disabled bool
+	Path                 string
+	Expression           string
+	Disabled             bool
 	RefreshSubscriptions bool
-	RefreshRuleSets bool
-	PluginFile string
-	PluginName string
+	RefreshRuleSets      bool
+	PluginFile           string
+	PluginName           string
 }
 
 type taskScheduler struct {
 	afterRuleSetsRefresh     func([]ruleSet)
 	afterSubscriptionRefresh func()
-	mu sync.Mutex
-	running sync.Mutex
-	historyMu sync.Mutex
-	tasks []scheduledTask
-	entries []cron.EntryID
-	engine *cron.Cron
-	history []string
-	cancel context.CancelFunc
-	closed bool
+	mu                       sync.Mutex
+	running                  sync.Mutex
+	historyMu                sync.Mutex
+	tasks                    []scheduledTask
+	entries                  []cron.EntryID
+	engine                   *cron.Cron
+	history                  []string
+	cancel                   context.CancelFunc
+	closed                   bool
 }
 
-func taskFile() (string,error) {
+func taskFile() (string, error) {
 	path, err := libraryPath()
 	if err != nil {
 		return "", err
@@ -178,6 +178,19 @@ func (scheduler *taskScheduler) close() {
 		scheduler.cancel()
 		scheduler.engine.Stop()
 	}
+}
+
+func (scheduler *taskScheduler) reload() error {
+	scheduler.mu.Lock()
+	defer scheduler.mu.Unlock()
+	if scheduler.engine != nil {
+		scheduler.cancel()
+		scheduler.engine.Stop()
+	}
+	scheduler.engine, scheduler.cancel = nil, nil
+	scheduler.tasks, scheduler.entries = nil, nil
+	scheduler.closed = false
+	return scheduler.initLocked()
 }
 
 var taskCronParser = cron.NewParser(cron.Second | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)

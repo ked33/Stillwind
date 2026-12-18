@@ -19,20 +19,20 @@ import (
 
 const maxProfileBytes = 8 << 20
 
-var profileClient = &http.Client{Timeout: 30 * time.Second}
+var profileClient = nativeHTTPClient(30 * time.Second)
 
 func importProfile(ctx context.Context, source, script, subscribeScript string) (string, error) {
 	return fetchProfile(ctx, source, script, subscribeScript, subscriptionOptions{}, nil)
 }
 
 type subscriptionOptions struct {
-	UserAgent string
-	Method string
-	Timeout int
-	Direct bool
-	ProxyURL string
-	Headers map[string]string
-	Body string
+	UserAgent     string
+	Method        string
+	Timeout       int
+	Direct        bool
+	ProxyURL      string
+	Headers       map[string]string
+	Body          string
 	UsageOverride string
 }
 
@@ -55,9 +55,9 @@ func parseSubscriptionOptions(value string) (subscriptionOptions, error) {
 
 type subscriptionStats struct {
 	Upload, Download, Total uint64
-	Expire, Updated int64
-	Nodes int
-	Website string
+	Expire, Updated         int64
+	Nodes                   int
+	Website                 string
 }
 
 func parseUsage(header string) subscriptionStats {
@@ -82,7 +82,7 @@ func parseUsage(header string) subscriptionStats {
 	return stats
 }
 
-var directSubscriptions = &http.Transport{MaxIdleConns: 2, IdleConnTimeout: 30*time.Second, TLSHandshakeTimeout: 10*time.Second}
+var directSubscriptions = &http.Transport{MaxIdleConns: 2, IdleConnTimeout: 30 * time.Second, TLSHandshakeTimeout: 10 * time.Second}
 
 func (options subscriptionOptions) download(ctx context.Context, source string) (*http.Response, error) {
 	method := strings.ToUpper(strings.TrimSpace(options.Method))
@@ -113,7 +113,7 @@ func (options subscriptionOptions) download(ctx context.Context, source string) 
 	}
 	client := *profileClient
 	if options.Timeout != 0 {
-		client.Timeout = time.Duration(options.Timeout)*time.Second
+		client.Timeout = time.Duration(options.Timeout) * time.Second
 	}
 	proxyURL := strings.TrimSpace(options.ProxyURL)
 	if proxyURL != "" {
@@ -206,8 +206,13 @@ func fetchProfile(ctx context.Context, source, script, subscribeScript string, o
 		return "", errors.New("读取配置失败")
 	}
 	if err := validateProfileYAML(data); err != nil {
-		return "", err
+		converted, conversionErr := convertShareLinks(string(data))
+		if conversionErr != nil {
+			return "", err
+		}
+		data = converted
 	}
+	ctx = withPluginHookMetadata(ctx, map[string]any{"url": source, "path": path, "type": "Mihomo", "subscription": remote})
 	store, err := openPluginLibrary()
 	if err != nil {
 		return "", err

@@ -22,7 +22,7 @@ import (
 )
 
 var controllerClient = &http.Client{
-	Timeout: 5 * time.Second,
+	Timeout:   5 * time.Second,
 	Transport: &http.Transport{MaxIdleConns: 2, IdleConnTimeout: 30 * time.Second},
 	CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
@@ -50,6 +50,10 @@ func loadController(path string) (controller, error) {
 	if len(data) > maxProfileBytes {
 		return controller{}, errors.New("配置超过 8 MiB")
 	}
+	return loadControllerBytes(data)
+}
+
+func loadControllerBytes(data []byte) (controller, error) {
 	var settings struct {
 		Address string `yaml:"external-controller"`
 		Secret  string `yaml:"secret"`
@@ -172,9 +176,9 @@ func (c controller) patchNetwork(ctx context.Context, outbound, device, stack st
 		}
 		var current struct {
 			TUN *struct {
-				Enable bool `json:"enable"`
+				Enable bool   `json:"enable"`
 				Device string `json:"device"`
-				Stack string `json:"stack"`
+				Stack  string `json:"stack"`
 			} `json:"tun"`
 		}
 		if err := c.request(ctx, http.MethodGet, "/configs", "", &current); err != nil {
@@ -234,7 +238,7 @@ func (c controller) groupView(ctx context.Context, filter string, columns int, c
 	var data struct {
 		Proxies map[string]struct {
 			Type, Now, ProviderName string
-			All []string
+			All                     []string
 		}
 	}
 	if err := c.request(ctx, http.MethodGet, "/proxies", "", &data); err != nil {
@@ -302,8 +306,8 @@ func (c controller) providers(ctx context.Context, kind, update string) (string,
 	var data struct {
 		Providers map[string]struct {
 			VehicleType, UpdatedAt, Behavior string
-			RuleCount int
-			Proxies []json.RawMessage
+			RuleCount                        int
+			Proxies                          []json.RawMessage
 		}
 	}
 	if err := c.request(ctx, http.MethodGet, path, "", &data); err != nil {
@@ -390,7 +394,7 @@ func (c controller) groupDelays(ctx context.Context, group, target string, timeo
 		return "", errors.New("代理组没有可测速的成员")
 	}
 	type delayResult struct {
-		name string
+		name  string
 		delay int
 	}
 	results := make([]delayResult, len(members.All))
@@ -439,24 +443,24 @@ func (c controller) groupDelays(ctx context.Context, group, target string, timeo
 }
 
 type controllerConnection struct {
-	ID string
+	ID       string
 	Metadata struct {
-		Host          string
-		SniffHost     string
-		SourceIP      string
-		SourcePort    string
-		DestinationIP string
+		Host            string
+		SniffHost       string
+		SourceIP        string
+		SourcePort      string
+		DestinationIP   string
 		DestinationPort string
-		Process       string
-		ProcessPath   string
-		Type          string
-		Network       string
+		Process         string
+		ProcessPath     string
+		Type            string
+		Network         string
 	}
-	Rule string
+	Rule        string
 	RulePayload string
-	Chains []string
-	Upload uint64
-	Download uint64
+	Chains      []string
+	Upload      uint64
+	Download    uint64
 }
 
 type controllerConnections struct {
@@ -541,7 +545,7 @@ func (result controllerConnections) render(query, order, fields string, closed b
 		values := map[string]string{
 			"id": connection.ID, "host": host, "rule": connection.Rule,
 			"process": metadata.Process, "ip": metadata.DestinationIP, "network": metadata.Network,
-			"chain": strings.Join(connection.Chains, " → "),
+			"chain":  strings.Join(connection.Chains, " → "),
 			"upload": strconv.FormatUint(connection.Upload, 10), "download": strconv.FormatUint(connection.Download, 10),
 		}
 		display.WriteByte('\n')
@@ -622,9 +626,9 @@ func (c controller) closeGroupConnections(ctx context.Context, group string) err
 }
 
 type connectionMonitor struct {
-	current controllerConnections
-	closed []controllerConnection
-	at time.Time
+	current  controllerConnections
+	closed   []controllerConnection
+	at       time.Time
 	up, down []float64
 }
 

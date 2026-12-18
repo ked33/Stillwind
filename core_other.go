@@ -17,6 +17,10 @@ func (*coreProcess) stop() error { return nil }
 
 func (*coreProcess) close() {}
 
+func (*coreProcess) runningController() (controller, error) {
+	return controller{}, errors.New("此平台没有运行中的核心")
+}
+
 func (*coreProcess) enableSystemProxy(context.Context, string, string) error {
 	return errors.New("Android 通过 VPN 接管设备流量")
 }

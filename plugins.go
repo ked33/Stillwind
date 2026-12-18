@@ -13,23 +13,117 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 )
 
+type pluginConfiguration struct {
+	Key         string `json:"key"`
+	Value       any    `json:"value"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Component   string `json:"component"`
+	Options     []any  `json:"options"`
+}
+
 type installedPlugin struct {
-	Name     string
-	File     string
-	Source   string
-	Version string
-	CatalogID string
-	CatalogHash string
-	Disabled bool
-	OnGenerate bool
-	OnSubscribe bool
+	Name          string
+	File          string
+	Source        string
+	Version       string
+	CatalogID     string
+	CatalogHash   string
+	Disabled      bool
+	OnGenerate    bool
+	OnSubscribe   bool
+	Description   string
+	Tags          []string
+	Configuration []pluginConfiguration
+	Settings      map[string]any
+	Triggers      []string
+	Menus         map[string]string
+	Context       map[string]map[string]string
+	Status        int
+}
+
+func (plugin installedPlugin) configurationValues() map[string]any {
+	values := make(map[string]any)
+	for _, setting := range plugin.Configuration {
+		values[setting.Key] = setting.Value
+	}
+	for key, value := range plugin.Settings {
+		values[key] = value
+	}
+	return values
+}
+
+func (plugin installedPlugin) metadata() map[string]any {
+	values := plugin.configurationValues()
+	id := plugin.CatalogID
+	if id == "" {
+		id = plugin.File
+	}
+	path := plugin.File
+	if store, err := openPluginLibrary(); err == nil {
+		if full, err := store.scriptPath(plugin); err == nil {
+			path = full
+		}
+	}
+	values["id"], values["name"], values["version"] = id, plugin.Name, plugin.Version
+	values["description"], values["tags"], values["path"], values["url"] = plugin.Description, plugin.Tags, path, plugin.Source
+	values["disabled"], values["status"] = plugin.Disabled, plugin.Status
+	values["configuration"], values["settings"], values["triggers"] = plugin.Configuration, plugin.configurationValues(), plugin.Triggers
+	values["menus"], values["context"] = plugin.Menus, plugin.Context
+	return values
 }
 
 type pluginLibrary struct {
 	manifest string
 	plugins  []installedPlugin
+}
+
+var pluginManifestMu sync.Mutex
+
+func readPluginManifest(path string) ([]installedPlugin, error) {
+	file, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	var plugins []installedPlugin
+	err = json.NewDecoder(io.LimitReader(file, 1<<20)).Decode(&plugins)
+	return plugins, err
+}
+
+// Keep only the disk transaction under this mutex. Plugin Hooks own the VM
+// mutex and can save Status, so running JavaScript here would invert the locks.
+func (store *pluginLibrary) commitManifest(edit func([]installedPlugin) ([]installedPlugin, error)) error {
+	pluginManifestMu.Lock()
+	defer pluginManifestMu.Unlock()
+	fresh, err := readPluginManifest(store.manifest)
+	if err != nil {
+		return err
+	}
+	fresh, err = edit(fresh)
+	if err != nil {
+		return err
+	}
+	if err := writeJSON(store.manifest, fresh); err != nil {
+		return err
+	}
+	store.plugins = fresh
+	return nil
+}
+
+func findPluginFile(plugins []installedPlugin, file string) (int, error) {
+	for index := range plugins {
+		if plugins[index].File == file {
+			return index, nil
+		}
+	}
+	return 0, errors.New("插件已卸载或列表已变化，请刷新列表")
 }
 
 func openPluginLibrary() (pluginLibrary, error) {
@@ -38,15 +132,7 @@ func openPluginLibrary() (pluginLibrary, error) {
 		return pluginLibrary{}, err
 	}
 	store := pluginLibrary{manifest: filepath.Join(filepath.Dir(path), "plugins", "manifest.json")}
-	file, err := os.Open(store.manifest)
-	if errors.Is(err, os.ErrNotExist) {
-		return store, nil
-	}
-	if err != nil {
-		return store, err
-	}
-	defer file.Close()
-	err = json.NewDecoder(io.LimitReader(file, 1<<20)).Decode(&store.plugins)
+	store.plugins, err = readPluginManifest(store.manifest)
 	return store, err
 }
 
@@ -65,6 +151,12 @@ func (store pluginLibrary) summary() string {
 		}
 		if plugin.OnSubscribe {
 			state += " · onSubscribe"
+		}
+		if len(plugin.Triggers) > 0 {
+			state += " · " + strings.Join(plugin.Triggers, ", ")
+		}
+		if len(plugin.Configuration) > 0 || len(plugin.Settings) > 0 {
+			state += " · 有配置"
 		}
 		fmt.Fprintf(&text, "%d. %s · %s\n", index+1, plugin.Name, state)
 	}
@@ -111,34 +203,101 @@ func (store *pluginLibrary) installWithCatalog(ctx context.Context, path, name s
 		os.Remove(output.Name())
 		return err
 	}
-	store.plugins = append(store.plugins, installedPlugin{Name: name, File: filepath.Base(output.Name()), Source: path, Version: entry.Version, CatalogID: entry.ID, CatalogHash: entry.Hash})
-	if err := writeJSON(store.manifest, store.plugins); err != nil {
+	plugin := installedPlugin{Name: name, File: filepath.Base(output.Name()), Source: path, Version: entry.Version, CatalogID: entry.ID, CatalogHash: entry.Hash, Description: entry.Description, Tags: entry.Tags, Configuration: entry.Configuration, Menus: entry.Menus, Context: entry.Context}
+	plugin.applyCatalogTriggers(entry.Triggers)
+	if _, err := store.invokePlugin(ctx, &plugin, "onInstall", []any{}, true); err != nil {
 		os.Remove(output.Name())
+		forgetPluginRuntime(output.Name())
+		return err
+	}
+	if err := store.commitManifest(func(fresh []installedPlugin) ([]installedPlugin, error) {
+		if len(fresh) >= 100 {
+			return nil, errors.New("已安装插件达 100 个")
+		}
+		for _, existing := range fresh {
+			if existing.File == plugin.File || plugin.CatalogID != "" && existing.CatalogID == plugin.CatalogID {
+				return nil, errors.New("此插件已安装")
+			}
+		}
+		return append(fresh, plugin), nil
+	}); err != nil {
+		os.Remove(output.Name())
+		forgetPluginRuntime(output.Name())
 		return err
 	}
 	return nil
 }
 
 func (store *pluginLibrary) change(number string, remove bool) error {
+	return store.changeContext(context.Background(), number, remove)
+}
+
+func (store *pluginLibrary) changeContext(ctx context.Context, number string, remove bool) error {
 	index, err := pluginIndex(number, len(store.plugins))
 	if err != nil {
 		return err
 	}
 	if !remove {
+		hook := "onDisabled"
+		if store.plugins[index].Disabled {
+			hook = "onEnabled"
+		}
+		old := store.plugins[index].Disabled
 		store.plugins[index].Disabled = !store.plugins[index].Disabled
-		return writeJSON(store.manifest, store.plugins)
+		if _, err := store.invokePlugin(ctx, &store.plugins[index], hook, []any{}, true); err != nil {
+			store.plugins[index].Disabled = old
+			return err
+		}
+		if hook == "onDisabled" {
+			if _, err := store.invokePlugin(ctx, &store.plugins[index], "onDispose", []any{}, true); err != nil {
+				store.plugins[index].Disabled = old
+				return err
+			}
+			path, _ := store.scriptPath(store.plugins[index])
+			forgetPluginRuntime(path)
+		}
+		file, disabled := store.plugins[index].File, store.plugins[index].Disabled
+		if err := store.commitManifest(func(fresh []installedPlugin) ([]installedPlugin, error) {
+			index, err := findPluginFile(fresh, file)
+			if err != nil {
+				return nil, err
+			}
+			fresh[index].Disabled = disabled
+			return fresh, nil
+		}); err != nil {
+			store.plugins[index].Disabled = old
+			return err
+		}
+		return nil
 	}
 	path, err := store.scriptPath(store.plugins[index])
 	if err != nil {
 		return err
 	}
-	store.plugins = append(store.plugins[:index], store.plugins[index+1:]...)
-	if err := writeJSON(store.manifest, store.plugins); err != nil {
+	if !store.plugins[index].Disabled {
+		if _, err := store.invokePlugin(ctx, &store.plugins[index], "onDisabled", []any{}, true); err != nil {
+			return err
+		}
+	}
+	for _, hook := range []string{"onDispose", "onUninstall"} {
+		if _, err := store.invokePlugin(ctx, &store.plugins[index], hook, []any{}, true); err != nil {
+			return err
+		}
+	}
+	file := store.plugins[index].File
+	if err := store.commitManifest(func(fresh []installedPlugin) ([]installedPlugin, error) {
+		index, err := findPluginFile(fresh, file)
+		if err != nil {
+			return nil, err
+		}
+		return append(fresh[:index], fresh[index+1:]...), nil
+	}); err != nil {
 		return err
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("插件已卸载，清理脚本文件失败：%w", err)
 	}
+	forgetPluginRuntime(path)
 	return nil
 }
 
@@ -154,15 +313,49 @@ func (store pluginLibrary) trigger(ctx context.Context, plugin installedPlugin, 
 	if plugin.Disabled {
 		return "", errors.New("插件已停用")
 	}
-	path, err := store.scriptPath(plugin)
-	if err != nil {
-		return "", err
-	}
-	output, err := runJavaScript(ctx, path, hook, "null", false, true)
+	output, err := store.invokePlugin(ctx, &plugin, hook, []any{}, false)
 	if err != nil {
 		return "", err
 	}
 	return summarizeScriptResult(plugin.Name+" 已完成", output), nil
+}
+
+func (store pluginLibrary) invokePlugin(ctx context.Context, plugin *installedPlugin, hook string, args []any, allowMissing bool) ([]byte, error) {
+	path, err := store.scriptPath(*plugin)
+	if err != nil {
+		return nil, err
+	}
+	previousStatus := plugin.Status
+	ctx = context.WithValue(ctx, pluginInvocationKey{}, &pluginInvocation{plugin: plugin, args: args, allowMissing: allowMissing})
+	output, err := runJavaScript(ctx, path, hook, "null", false, true)
+	if err != nil {
+		return nil, err
+	}
+	if hook == "onRun" || hook == "onTask" || pluginLifecycleHooks[hook] {
+		var status int
+		if len(output) > 0 && json.Unmarshal(output, &status) == nil {
+			plugin.Status = status
+		}
+	}
+	for index := range store.plugins {
+		if store.plugins[index].File == plugin.File && previousStatus != plugin.Status {
+			store.plugins[index].Status = plugin.Status
+			if err := store.saveStatus(plugin.File, plugin.Status); err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
+	return output, nil
+}
+
+func (store pluginLibrary) saveStatus(file string, status int) error {
+	return store.commitManifest(func(fresh []installedPlugin) ([]installedPlugin, error) {
+		if index, err := findPluginFile(fresh, file); err == nil {
+			fresh[index].Status = status
+		}
+		return fresh, nil
+	})
 }
 
 func pluginIndex(number string, count int) (int, error) {
@@ -250,6 +443,10 @@ func (store pluginLibrary) refreshPlugin(ctx context.Context, plugin installedPl
 	if err := errors.Join(writeErr, file.Close()); err != nil {
 		return err
 	}
+	if _, err := store.invokePlugin(ctx, &plugin, "onDispose", []any{}, true); err != nil {
+		return err
+	}
+	defer forgetPluginRuntime(path)
 	return os.Rename(file.Name(), path)
 }
 
@@ -282,6 +479,7 @@ func (store *pluginLibrary) configureHooks(number, hooks string) error {
 		return err
 	}
 	var generate, subscribe bool
+	var triggers []string
 	for _, hook := range strings.Fields(hooks) {
 		switch hook {
 		case "onGenerate":
@@ -289,12 +487,280 @@ func (store *pluginLibrary) configureHooks(number, hooks string) error {
 		case "onSubscribe":
 			subscribe = true
 		default:
-			return errors.New("触发器仅支持 onGenerate 和 onSubscribe，以空格分隔")
+			if !pluginLifecycleHooks[hook] {
+				return errors.New("插件触发器无效，请使用受支持的应用或核心事件")
+			}
+			triggers = append(triggers, hook)
 		}
 	}
-	store.plugins[index].OnGenerate = generate
-	store.plugins[index].OnSubscribe = subscribe
-	return writeJSON(store.manifest, store.plugins)
+	file := store.plugins[index].File
+	return store.commitManifest(func(fresh []installedPlugin) ([]installedPlugin, error) {
+		index, err := findPluginFile(fresh, file)
+		if err != nil {
+			return nil, err
+		}
+		fresh[index].OnGenerate, fresh[index].OnSubscribe, fresh[index].Triggers = generate, subscribe, triggers
+		return fresh, nil
+	})
+}
+
+var pluginLifecycleHooks = map[string]bool{
+	"onStartup": true, "onShutdown": true, "onReady": true, "onReload": true,
+	"onCoreStarted": true, "onCoreStopped": true, "onBeforeCoreStart": true, "onBeforeCoreStop": true,
+	"onTrayUpdate": true,
+}
+
+var pluginCatalogTriggerNames = map[string]string{
+	"on::generate": "onGenerate", "on::subscribe": "onSubscribe",
+	"on::startup": "onStartup", "on::shutdown": "onShutdown", "on::ready": "onReady", "on::reload": "onReload",
+	"on::core::started": "onCoreStarted", "on::core::stopped": "onCoreStopped",
+	"on::before::core::start": "onBeforeCoreStart", "on::before::core::stop": "onBeforeCoreStop",
+	"on::tray::update": "onTrayUpdate",
+}
+
+func (plugin *installedPlugin) applyCatalogTriggers(triggers []string) {
+	plugin.Triggers = nil
+	plugin.OnGenerate, plugin.OnSubscribe = false, false
+	for _, trigger := range triggers {
+		if mapped := pluginCatalogTriggerNames[trigger]; mapped != "" {
+			trigger = mapped
+		}
+		switch trigger {
+		case "onGenerate":
+			plugin.OnGenerate = true
+		case "onSubscribe":
+			plugin.OnSubscribe = true
+		default:
+			if pluginLifecycleHooks[trigger] {
+				plugin.Triggers = append(plugin.Triggers, trigger)
+			}
+		}
+	}
+}
+
+func (store *pluginLibrary) configureSettings(ctx context.Context, number, raw string) error {
+	index, err := pluginIndex(number, len(store.plugins))
+	if err != nil {
+		return err
+	}
+	if len(raw) > maxScriptBytes {
+		return errors.New("插件设置超过 1 MiB")
+	}
+	var settings map[string]any
+	if err := json.Unmarshal([]byte(raw), &settings); err != nil || settings == nil {
+		return errors.New("插件设置需要 JSON 对象")
+	}
+	plugin := &store.plugins[index]
+	oldSettings, oldValues := plugin.Settings, plugin.configurationValues()
+	plugin.Settings = settings
+	if _, err := store.invokePlugin(ctx, plugin, "onConfigure", []any{plugin.configurationValues(), oldValues}, true); err != nil {
+		plugin.Settings = oldSettings
+		return err
+	}
+	file := plugin.File
+	if err := store.commitManifest(func(fresh []installedPlugin) ([]installedPlugin, error) {
+		index, err := findPluginFile(fresh, file)
+		if err != nil {
+			return nil, err
+		}
+		fresh[index].Settings = settings
+		return fresh, nil
+	}); err != nil {
+		plugin.Settings = oldSettings
+		return err
+	}
+	return nil
+}
+
+func (store pluginLibrary) settingsSummary(number string) (string, error) {
+	index, err := pluginIndex(number, len(store.plugins))
+	if err != nil {
+		return "", err
+	}
+	data, err := json.MarshalIndent(store.plugins[index].configurationValues(), "", "  ")
+	return string(data), err
+}
+
+func (store *pluginLibrary) move(number string, delta int) error {
+	index, err := pluginIndex(number, len(store.plugins))
+	if err != nil {
+		return err
+	}
+	file := store.plugins[index].File
+	return store.commitManifest(func(fresh []installedPlugin) ([]installedPlugin, error) {
+		index, err := findPluginFile(fresh, file)
+		if err != nil {
+			return nil, err
+		}
+		target := index + delta
+		if target < 0 || target >= len(fresh) {
+			return nil, errors.New("插件已到列表边界")
+		}
+		fresh[index], fresh[target] = fresh[target], fresh[index]
+		return fresh, nil
+	})
+}
+
+func (store pluginLibrary) invokeLifecycle(ctx context.Context, hook string) error {
+	if !pluginLifecycleHooks[hook] || hook == "onBeforeCoreStart" || hook == "onTrayUpdate" {
+		return errors.New("应用插件事件无效")
+	}
+	var failures []error
+	for index := range store.plugins {
+		plugin := &store.plugins[index]
+		if plugin.Disabled {
+			continue
+		}
+		enabled := false
+		for _, selected := range plugin.Triggers {
+			if selected == hook {
+				enabled = true
+				break
+			}
+		}
+		if !enabled {
+			continue
+		}
+		if _, err := store.invokePlugin(ctx, plugin, hook, []any{}, false); err != nil {
+			failures = append(failures, fmt.Errorf("%s · %s：%w", plugin.Name, hook, err))
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func invokePluginLifecycle(ctx context.Context, hook string) error {
+	store, err := openPluginLibrary()
+	if err != nil {
+		return err
+	}
+	return store.invokeLifecycle(ctx, hook)
+}
+
+func disposePluginRuntimes(ctx context.Context) error {
+	store, err := openPluginLibrary()
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for index := range store.plugins {
+		plugin := &store.plugins[index]
+		path, err := store.scriptPath(*plugin)
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		pluginRuntimes.Lock()
+		loaded := pluginRuntimes.items[filepath.Clean(path)] != nil
+		pluginRuntimes.Unlock()
+		if loaded {
+			if _, err := store.invokePlugin(ctx, plugin, "onDispose", []any{}, true); err != nil {
+				failures = append(failures, err)
+			}
+			forgetPluginRuntime(path)
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func (store pluginLibrary) transformBeforeCoreStart(ctx context.Context, config map[string]any, profile any) (map[string]any, error) {
+	for index := range store.plugins {
+		plugin := &store.plugins[index]
+		if plugin.Disabled {
+			continue
+		}
+		enabled := false
+		for _, selected := range plugin.Triggers {
+			if selected == "onBeforeCoreStart" {
+				enabled = true
+				break
+			}
+		}
+		if !enabled {
+			continue
+		}
+		output, err := store.invokePlugin(ctx, plugin, "onBeforeCoreStart", []any{config, profile}, false)
+		if err != nil {
+			return nil, fmt.Errorf("%s · onBeforeCoreStart：%w", plugin.Name, err)
+		}
+		var transformed map[string]any
+		if err := json.Unmarshal(output, &transformed); err != nil || len(transformed) == 0 {
+			return nil, errors.New("onBeforeCoreStart 必须返回非空配置对象")
+		}
+		config = transformed
+	}
+	return config, nil
+}
+
+func (store pluginLibrary) transformTray(ctx context.Context, tray map[string]any, menus []map[string]any) (map[string]any, []map[string]any, error) {
+	for index := range store.plugins {
+		plugin := &store.plugins[index]
+		if plugin.Disabled {
+			continue
+		}
+		enabled := false
+		for _, selected := range plugin.Triggers {
+			if selected == "onTrayUpdate" {
+				enabled = true
+				break
+			}
+		}
+		if !enabled {
+			continue
+		}
+		output, err := store.invokePlugin(ctx, plugin, "onTrayUpdate", []any{tray, menus}, false)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s · onTrayUpdate：%w", plugin.Name, err)
+		}
+		var result struct {
+			Tray  map[string]any   `json:"tray"`
+			Menus []map[string]any `json:"menus"`
+		}
+		if err := json.Unmarshal(output, &result); err != nil || result.Tray == nil || result.Menus == nil {
+			return nil, nil, errors.New("onTrayUpdate 必须返回 tray 和 menus")
+		}
+		tray, menus = result.Tray, result.Menus
+	}
+	return tray, menus, nil
+}
+
+func (store pluginLibrary) runMenu(ctx context.Context, number, menu string, args []any) (string, error) {
+	index, err := pluginIndex(number, len(store.plugins))
+	if err != nil {
+		return "", err
+	}
+	plugin := &store.plugins[index]
+	if plugin.Disabled {
+		return "", errors.New("插件已停用")
+	}
+	hook := plugin.Menus[menu]
+	if !pluginIdentifier.MatchString(hook) {
+		return "", errors.New("未找到插件菜单")
+	}
+	output, err := store.invokePlugin(ctx, plugin, hook, args, false)
+	if err != nil {
+		return "", err
+	}
+	return summarizeScriptResult(plugin.Name+" 已完成", output), nil
+}
+
+func (store pluginLibrary) runContextMenu(ctx context.Context, number, scope, menu string, args []any) (string, error) {
+	index, err := pluginIndex(number, len(store.plugins))
+	if err != nil {
+		return "", err
+	}
+	plugin := &store.plugins[index]
+	if plugin.Disabled {
+		return "", errors.New("插件已停用")
+	}
+	hook := plugin.Context[scope][menu]
+	if !pluginIdentifier.MatchString(hook) {
+		return "", errors.New("未找到插件上下文菜单")
+	}
+	output, err := store.invokePlugin(ctx, plugin, hook, args, false)
+	if err != nil {
+		return "", err
+	}
+	return summarizeScriptResult(plugin.Name+" 已完成", output), nil
 }
 
 func (store pluginLibrary) transformProfile(ctx context.Context, data []byte, subscription bool) ([]byte, bool, error) {
@@ -304,7 +770,8 @@ func (store pluginLibrary) transformProfile(ctx context.Context, data []byte, su
 		hook, transform = "onSubscribe", processSubscription
 	}
 	changed := false
-	for _, plugin := range store.plugins {
+	for index := range store.plugins {
+		plugin := &store.plugins[index]
 		enabled := plugin.OnGenerate
 		if subscription {
 			enabled = plugin.OnSubscribe
@@ -312,13 +779,20 @@ func (store pluginLibrary) transformProfile(ctx context.Context, data []byte, su
 		if plugin.Disabled || !enabled {
 			continue
 		}
-		path, err := store.scriptPath(plugin)
+		path, err := store.scriptPath(*plugin)
 		if err != nil {
 			return nil, false, err
 		}
-		data, err = transform(ctx, path, data)
+		pluginCtx := context.WithValue(ctx, pluginInvocationKey{}, &pluginInvocation{plugin: plugin})
+		previousStatus := plugin.Status
+		data, err = transform(pluginCtx, path, data)
 		if err != nil {
 			return nil, false, fmt.Errorf("%s · %s：%w", plugin.Name, hook, err)
+		}
+		if previousStatus != plugin.Status {
+			if err := store.saveStatus(plugin.File, plugin.Status); err != nil {
+				return nil, false, err
+			}
 		}
 		changed = true
 	}
@@ -343,8 +817,12 @@ const defaultPluginCatalogURL = "https://raw.githubusercontent.com/GUI-for-Cores
 
 type pluginCatalogItem struct {
 	ID, Name, Version, URL, Description, Hash string
-	Tags []string
-	Deprecated bool
+	Tags                                      []string
+	Deprecated                                bool
+	Configuration                             []pluginConfiguration
+	Triggers                                  []string
+	Menus                                     map[string]string
+	Context                                   map[string]map[string]string
 }
 
 func pluginCatalogPath() (string, error) {
@@ -516,4 +994,69 @@ func (store *pluginLibrary) installCatalogPlugin(ctx context.Context, source, id
 		return store.installWithCatalog(ctx, item.URL, item.Name, item)
 	}
 	return errors.New("未在所选插件源找到此条目")
+}
+
+func (store *pluginLibrary) updateCatalogPlugin(ctx context.Context, source, id string) error {
+	catalogs, err := readPluginCatalogs()
+	if err != nil {
+		return err
+	}
+	var selected *pluginCatalogItem
+	for index := range catalogs[source] {
+		if catalogs[source][index].ID == strings.TrimSpace(id) {
+			selected = &catalogs[source][index]
+			break
+		}
+	}
+	if selected == nil || selected.Deprecated || !catalogHTTPS(selected.URL) || len(selected.Hash) != 64 {
+		return errors.New("未找到可校验的新插件版本")
+	}
+	for index := range store.plugins {
+		plugin := &store.plugins[index]
+		if plugin.CatalogID != selected.ID {
+			continue
+		}
+		data, _, err := readPluginSource(ctx, selected.URL)
+		if err != nil {
+			return err
+		}
+		if !strings.EqualFold(fmt.Sprintf("%x", sha256.Sum256(data)), selected.Hash) {
+			return errors.New("插件内容与索引 SHA-256 不符")
+		}
+		path, err := store.scriptPath(*plugin)
+		if err != nil {
+			return err
+		}
+		oldPlugin := *plugin
+		oldData, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if _, err := store.invokePlugin(ctx, plugin, "onDispose", []any{}, true); err != nil {
+			return err
+		}
+		defer forgetPluginRuntime(path)
+		if err := writePluginFile(path, data); err != nil {
+			return err
+		}
+		plugin.Name, plugin.Version, plugin.Source, plugin.CatalogHash = selected.Name, selected.Version, selected.URL, selected.Hash
+		plugin.Description, plugin.Tags, plugin.Configuration = selected.Description, selected.Tags, selected.Configuration
+		plugin.Menus, plugin.Context = selected.Menus, selected.Context
+		file := plugin.File
+		if err := store.commitManifest(func(fresh []installedPlugin) ([]installedPlugin, error) {
+			index, err := findPluginFile(fresh, file)
+			if err != nil {
+				return nil, err
+			}
+			fresh[index].Name, fresh[index].Version, fresh[index].Source, fresh[index].CatalogHash = selected.Name, selected.Version, selected.URL, selected.Hash
+			fresh[index].Description, fresh[index].Tags, fresh[index].Configuration = selected.Description, selected.Tags, selected.Configuration
+			fresh[index].Menus, fresh[index].Context = selected.Menus, selected.Context
+			return fresh, nil
+		}); err != nil {
+			*plugin = oldPlugin
+			return errors.Join(err, writePluginFile(path, oldData))
+		}
+		return nil
+	}
+	return errors.New("此插件尚未安装")
 }

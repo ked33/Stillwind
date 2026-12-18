@@ -32,6 +32,29 @@ public final class MainActivity extends Activity {
             startVpn(reply);
         });
         view.handle("stillwind.vpn.state", (data, reply) -> reply.resolve(StillwindVpnService.connection));
+        view.handle("stillwind.import.pending", (data, reply) -> {
+            android.net.Uri link = getIntent().getData();
+            reply.resolve(link == null ? "" : link.toString());
+            getIntent().setData(null);
+        });
+        view.handle("stillwind.update.install", (data, reply) -> {
+            String name = data instanceof String ? (String) data : "";
+            if (!name.matches("package-[A-Za-z0-9]+")) { reply.reject("更新文件名无效"); return; }
+            try {
+                if (!getPackageManager().canRequestPackageInstalls()) {
+                    startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        android.net.Uri.parse("package:" + getPackageName())));
+                    reply.reject("请允许安装应用后再次点击安装更新");
+                    return;
+                }
+                android.net.Uri uri = new android.net.Uri.Builder().scheme("content")
+                    .authority(getPackageName() + ".updates").appendPath(name).build();
+                Intent installer = new Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(installer);
+                reply.resolve(true);
+            } catch (RuntimeException error) { reply.reject("无法打开 Android 安装器"); }
+        });
         view.handle("stillwind.vpn.boot", (data, reply) -> {
             android.content.SharedPreferences prefs = getSharedPreferences("vpn", MODE_PRIVATE);
             boolean enabled = !prefs.getBoolean("boot", false);
@@ -47,6 +70,12 @@ public final class MainActivity extends Activity {
             }
         });
         setContentView(view);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
     }
 
     @Override
