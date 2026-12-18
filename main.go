@@ -122,14 +122,14 @@ func main() {
 				return moveTask(tasks, number, delta)
 			})
 		}
-		changePlugins := func(edit func(*pluginLibrary) error) {
-			run(func(context.Context) (string, error) {
+		changePlugins := func(edit func(context.Context, *pluginLibrary) error) {
+			run(func(ctx context.Context) (string, error) {
 				store, err := openPluginLibrary()
 				if err != nil {
 					return "", err
 				}
 				if edit != nil {
-					if err := edit(&store); err != nil {
+					if err := edit(ctx, &store); err != nil {
 						return "", err
 					}
 				}
@@ -426,22 +426,28 @@ func main() {
 					}, "已生成并选中配置副本")
 				}),
 				core.Text{ContentFunc: ruleList.Get, Style: core.Style{Color: palette.Text}},
-				input("本地插件 JavaScript 文件路径", pluginPath),
+				input("插件 JavaScript 路径或 URL", pluginPath),
 				input("可选插件名称", pluginName),
-				action("安装本地 JavaScript 插件", func() {
+				action("安装 JavaScript 插件", func() {
 					path, name := pluginPath.Get(), pluginName.Get()
-					changePlugins(func(store *pluginLibrary) error { return store.install(path, name) })
+					changePlugins(func(ctx context.Context, store *pluginLibrary) error { return store.install(ctx, path, name) })
 				}),
 				action("刷新插件列表", func() { changePlugins(nil) }),
 				core.Text{ContentFunc: pluginList.Get, Style: core.Style{Color: palette.Text}},
 				input("插件编号", pluginNumber),
 				action("切换插件启用状态", func() {
 					number := pluginNumber.Get()
-					changePlugins(func(store *pluginLibrary) error { return store.change(number, false) })
+					changePlugins(func(_ context.Context, store *pluginLibrary) error { return store.change(number, false) })
 				}),
 				action("卸载插件", func() {
 					number := pluginNumber.Get()
-					changePlugins(func(store *pluginLibrary) error { return store.change(number, true) })
+					changePlugins(func(_ context.Context, store *pluginLibrary) error { return store.change(number, true) })
+				}),
+				action("按编号更新插件", func() {
+					number := pluginNumber.Get()
+					changePlugins(func(ctx context.Context, store *pluginLibrary) error {
+						return store.refresh(ctx, number)
+					})
 				}),
 				action("手动触发插件 onRun", func() {
 					number := pluginNumber.Get()

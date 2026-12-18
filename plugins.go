@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -15,6 +17,7 @@ import (
 type installedPlugin struct {
 	Name     string
 	File     string
+	Source   string
 	Disabled bool
 }
 
@@ -63,32 +66,18 @@ func (store pluginLibrary) scriptPath(plugin installedPlugin) (string, error) {
 	return filepath.Join(filepath.Dir(store.manifest), plugin.File), nil
 }
 
-func (store *pluginLibrary) install(path, name string) error {
+func (store *pluginLibrary) install(ctx context.Context, path, name string) error {
 	path = strings.TrimSpace(path)
-	if !filepath.IsAbs(path) {
-		return errors.New("请输入本地插件 JavaScript 文件的绝对路径")
-	}
 	if len(store.plugins) >= 100 {
 		return errors.New("已安装插件达 100 个")
 	}
+	data, filename, err := readPluginSource(ctx, path)
+	if err != nil {
+		return err
+	}
 	name = strings.TrimSpace(name)
 	if name == "" {
-		name = filepath.Base(path)
-	}
-	input, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer input.Close()
-	data, err := io.ReadAll(io.LimitReader(input, maxScriptBytes+1))
-	if err != nil {
-		return err
-	}
-	if len(data) == 0 || len(data) > maxScriptBytes {
-		return errors.New("插件为空或超过 1 MiB")
-	}
-	if err := validatePluginScript(data); err != nil {
-		return err
+		name = filename
 	}
 	dir := filepath.Dir(store.manifest)
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -103,7 +92,7 @@ func (store *pluginLibrary) install(path, name string) error {
 		os.Remove(output.Name())
 		return err
 	}
-	store.plugins = append(store.plugins, installedPlugin{Name: name, File: filepath.Base(output.Name())})
+	store.plugins = append(store.plugins, installedPlugin{Name: name, File: filepath.Base(output.Name()), Source: path})
 	if err := writeJSON(store.manifest, store.plugins); err != nil {
 		os.Remove(output.Name())
 		return err
@@ -160,4 +149,78 @@ func pluginIndex(number string, count int) (int, error) {
 		return 0, errors.New("请输入列表中的插件编号")
 	}
 	return index - 1, nil
+}
+
+func readPluginSource(ctx context.Context, source string) ([]byte, string, error) {
+	link, err := url.Parse(source)
+	var reader io.ReadCloser
+	var name string
+	if err == nil && (link.Scheme == "https" || link.Scheme == "http") && link.Hostname() != "" {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
+		if err != nil {
+			return nil, "", errors.New("无法建立插件下载请求")
+		}
+		resp, err := profileClient.Do(req)
+		if err != nil {
+			return nil, "", errors.New("插件下载失败")
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			return nil, "", fmt.Errorf("插件服务器返回 HTTP %d", resp.StatusCode)
+		}
+		reader, name = resp.Body, filepath.Base(link.Path)
+	} else {
+		if !filepath.IsAbs(source) {
+			return nil, "", errors.New("请输入 JavaScript 文件的绝对路径或 HTTP(S) URL")
+		}
+		file, err := os.Open(source)
+		if err != nil {
+			return nil, "", err
+		}
+		reader, name = file, filepath.Base(source)
+	}
+	defer reader.Close()
+	data, err := io.ReadAll(io.LimitReader(reader, maxScriptBytes+1))
+	if err != nil {
+		return nil, "", err
+	}
+	if len(data) == 0 || len(data) > maxScriptBytes {
+		return nil, "", errors.New("插件为空或超过 1 MiB")
+	}
+	if err := validatePluginScript(data); err != nil {
+		return nil, "", err
+	}
+	if name == "" || name == "." || name == string(filepath.Separator) || name == "/" {
+		name = "JavaScript 插件"
+	}
+	return data, name, nil
+}
+
+func (store pluginLibrary) refresh(ctx context.Context, number string) error {
+	index, err := pluginIndex(number, len(store.plugins))
+	if err != nil {
+		return err
+	}
+	plugin := store.plugins[index]
+	if plugin.Source == "" {
+		return errors.New("此插件未登记更新来源，请重新安装")
+	}
+	data, _, err := readPluginSource(ctx, plugin.Source)
+	if err != nil {
+		return err
+	}
+	path, err := store.scriptPath(plugin)
+	if err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), ".plugin-update-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, writeErr := file.Write(data)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), path)
 }
