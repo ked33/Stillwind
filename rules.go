@@ -182,6 +182,32 @@ func updateRuleSets(change func([]ruleSet) ([]ruleSet, error)) (string, error) {
 	return strings.TrimSpace(summary.String()), nil
 }
 
+func saveRuleSet(ctx context.Context, replacement ruleSet, editing bool) (string, error) {
+	return updateRuleSets(func(sets []ruleSet) ([]ruleSet, error) {
+		for i, existing := range sets {
+			if existing.Name != replacement.Name {
+				continue
+			}
+			if !editing {
+				return nil, errors.New("此规则集名称已存在")
+			}
+			if err := replacement.download(ctx); err != nil {
+				return nil, err
+			}
+			replacement.Disabled = existing.Disabled
+			sets[i] = replacement
+			return sets, nil
+		}
+		if editing {
+			return nil, errors.New("找不到指定名称的规则集")
+		}
+		if err := replacement.download(ctx); err != nil {
+			return nil, err
+		}
+		return append(sets, replacement), nil
+	})
+}
+
 func refreshRuleSets(ctx context.Context) (string, error) {
 	sets, err := readRuleSets()
 	if err != nil {

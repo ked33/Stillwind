@@ -178,6 +178,20 @@ func main() {
 				OnPress: func(core.PressEvent) { fn() },
 			}
 		}
+		saveRule := func(editing bool) {
+			name, address, behavior, format := ruleName.Get(), ruleURL.Get(), ruleBehavior.Get(), ruleFormat.Get()
+			run(func(ctx context.Context) (string, error) {
+				set, err := newRuleSet(name, address, behavior, format)
+				if err != nil {
+					return "", err
+				}
+				return saveRuleSet(ctx, set, editing)
+			}, func(summary string) {
+				ruleList.Set(summary)
+				rulePreview.Set("")
+				status.Set("规则集已保存")
+			})
+		}
 		changeRule := func(operation string) {
 			name := ruleName.Get()
 			run(func(context.Context) (string, error) {
@@ -571,29 +585,8 @@ func main() {
 				input("规则集本地路径或 URL", ruleURL),
 				input("规则行为（domain / ipcidr / classical）", ruleBehavior),
 				input("规则格式（yaml / mrs）", ruleFormat),
-				action("保存规则集并更新缓存", func() {
-					name, address, behavior, format := ruleName.Get(), ruleURL.Get(), ruleBehavior.Get(), ruleFormat.Get()
-					run(func(ctx context.Context) (string, error) {
-						set, err := newRuleSet(name, address, behavior, format)
-						if err != nil {
-							return "", err
-						}
-						return updateRuleSets(func(sets []ruleSet) ([]ruleSet, error) {
-							for _, existing := range sets {
-								if existing.Name == set.Name {
-									return nil, errors.New("此规则集名称已存在")
-								}
-							}
-							if err := set.download(ctx); err != nil {
-								return nil, err
-							}
-							return append(sets, set), nil
-						})
-					}, func(summary string) {
-						ruleList.Set(summary)
-						status.Set("规则集已保存")
-					})
-				}),
+				action("新增规则集并下载", func() { saveRule(false) }),
+				action("编辑同名规则集并下载", func() { saveRule(true) }),
 				action("刷新规则集列表", func() {
 					run(func(context.Context) (string, error) {
 						return updateRuleSets(nil)
