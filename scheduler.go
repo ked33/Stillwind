@@ -27,6 +27,7 @@ type scheduledTask struct {
 }
 
 type taskScheduler struct {
+	afterSubscriptionRefresh func()
 	mu sync.Mutex
 	running sync.Mutex
 	historyMu sync.Mutex
@@ -229,6 +230,9 @@ func (scheduler *taskScheduler) runTask(ctx context.Context, task scheduledTask)
 		batch, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
 		message, err = refreshSubscriptions(batch)
+		if err == nil && scheduler.afterSubscriptionRefresh != nil {
+			scheduler.afterSubscriptionRefresh()
+		}
 	} else if task.RefreshRuleSets {
 		batch, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()

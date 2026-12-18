@@ -77,7 +77,8 @@ func main() {
 		pluginNumber := core.NewSignal(cx, "")
 		pluginHooks := core.NewSignal(cx, "")
 		pluginList := core.NewSignal(cx, "")
-		var busy bool
+		var busy, refreshPending bool
+		var showBackgroundRefresh func()
 		var kernel coreProcess
 		cx.OnQuit(func(context.Context) {
 			scheduler.close()
@@ -96,6 +97,11 @@ func main() {
 				result, err := work(ctx)
 				cx.Post(func() {
 					busy = false
+					defer func() {
+						if !busy && refreshPending {
+							showBackgroundRefresh()
+						}
+					}()
 					if err != nil {
 						status.Set(err.Error())
 						return
@@ -115,6 +121,24 @@ func main() {
 				restartWindowsCore()
 			}
 		}
+		showBackgroundRefresh = func() {
+			if busy {
+				refreshPending = true
+				return
+			}
+			refreshPending = false
+			var library profileLibrary
+			run(func(context.Context) (string, error) {
+				libraryMu.Lock()
+				defer libraryMu.Unlock()
+				var err error
+				library, err = readLibrary()
+				return "定时订阅刷新已结束", err
+			}, func(message string) {
+				showProfileLibrary(library, message, true)
+			})
+		}
+		scheduler.afterSubscriptionRefresh = func() { cx.Post(showBackgroundRefresh) }
 		changeLibrary := func(change func(context.Context, *profileLibrary) error, message string) {
 			var library profileLibrary
 			run(func(ctx context.Context) (string, error) {
