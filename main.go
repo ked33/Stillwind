@@ -341,16 +341,45 @@ func main() {
 				}),
 				action("暂停或恢复选中订阅的批量刷新", func() {
 					changeLibrary(func(_ context.Context, library *profileLibrary) error {
-						if library.current() == "" {
-							return errors.New("请先选中订阅配置")
-						}
-						entry := &library.Profiles[library.Selected]
-						if !isSubscriptionSource(entry.Source) {
-							return errors.New("当前配置没有 HTTP(S) 订阅链接")
+						entry, err := library.selectedSubscription()
+						if err != nil {
+							return err
 						}
 						entry.SubscriptionPaused = !entry.SubscriptionPaused
 						return nil
 					}, "已切换订阅的批量刷新状态")
+				}),
+				action("复制选中订阅的链接", func() {
+					run(func(context.Context) (string, error) {
+						libraryMu.Lock()
+						defer libraryMu.Unlock()
+						library, err := readLibrary()
+						if err != nil {
+							return "", err
+						}
+						entry, err := library.selectedSubscription()
+						if err != nil {
+							return "", err
+						}
+						return strings.TrimSpace(entry.Source), nil
+					}, func(link string) {
+						cx.SetClipboard(link)
+						status.Set("订阅链接已复制")
+					})
+				}),
+				action("用上方 URL 更新选中订阅的来源", func() {
+					link := strings.TrimSpace(source.Get())
+					changeLibrary(func(ctx context.Context, library *profileLibrary) error {
+						entry, err := library.selectedSubscription()
+						if err != nil {
+							return err
+						}
+						if !isSubscriptionSource(link) {
+							return errors.New("请输入有效的 HTTP(S) 订阅 URL")
+						}
+						entry.Source = link
+						return library.refresh(ctx)
+					}, "已更新订阅来源，下次启动时生效")
 				}),
 				action("更新选中的订阅", func() {
 					changeLibrary(func(ctx context.Context, library *profileLibrary) error {

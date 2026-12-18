@@ -317,3 +317,14 @@ func isSubscriptionSource(source string) bool {
 	link, err := url.Parse(strings.TrimSpace(source))
 	return err == nil && (link.Scheme == "http" || link.Scheme == "https") && link.Hostname() != ""
 }
+
+func (library *profileLibrary) selectedSubscription() (*savedProfile, error) {
+	if library.current() == "" {
+		return nil, errors.New("请先选中订阅配置")
+	}
+	entry := &library.Profiles[library.Selected]
+	if !isSubscriptionSource(entry.Source) {
+		return nil, errors.New("当前配置没有 HTTP(S) 订阅链接")
+	}
+	return entry, nil
+}
