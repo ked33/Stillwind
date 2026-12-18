@@ -19,6 +19,10 @@ func main() {
 		source := core.NewSignal(cx, "")
 		script := core.NewSignal(cx, "")
 		taskScript := core.NewSignal(cx, "")
+		taskCron := core.NewSignal(cx, "")
+		taskNumber := core.NewSignal(cx, "")
+		taskList := core.NewSignal(cx, "")
+		var scheduler taskScheduler
 		subscribeScript := core.NewSignal(cx, "")
 		profile := core.NewSignal(cx, "")
 		profileName := core.NewSignal(cx, "")
@@ -36,7 +40,10 @@ func main() {
 		logs := core.NewSignal(cx, "")
 		var busy bool
 		var kernel coreProcess
-		cx.OnQuit(func(context.Context) { kernel.close() })
+		cx.OnQuit(func(context.Context) {
+			scheduler.close()
+			kernel.close()
+		})
 
 		run := func(work func(context.Context) (string, error), done func(string)) {
 			if busy {
@@ -82,6 +89,21 @@ func main() {
 			})
 		}
 		cx.Post(func() { changeLibrary(nil, "请选择或导入配置") })
+		changeTasks := func(edit func([]scheduledTask) ([]scheduledTask, error)) {
+			run(func(context.Context) (string, error) {
+				return scheduler.change(edit)
+			}, func(summary string) {
+				taskList.Set(summary)
+				status.Set("计划任务已刷新")
+			})
+		}
+		go func() {
+			summary, err := scheduler.change(nil)
+			if err != nil {
+				summary = err.Error()
+			}
+			cx.Post(func() { taskList.Set(summary) })
+		}()
 		control := func(work func(context.Context, controller) (string, error), done func(string)) {
 			getController := activeController
 			run(func(ctx context.Context) (string, error) {
@@ -269,6 +291,28 @@ func main() {
 					run(func(ctx context.Context) (string, error) {
 						return runTaskScript(ctx, path)
 					}, status.Set)
+				}),
+				input("六段 Cron（秒 分 时 日 月 星期）", taskCron),
+				action("添加 JavaScript 计划任务", func() {
+					path, expression := taskScript.Get(), taskCron.Get()
+					changeTasks(func(tasks []scheduledTask) ([]scheduledTask, error) {
+						return appendTask(tasks, path, expression)
+					})
+				}),
+				action("刷新计划任务和最近结果", func() { changeTasks(nil) }),
+				core.Text{ContentFunc: taskList.Get, Style: core.Style{Color: palette.Text}},
+				input("计划任务编号", taskNumber),
+				action("切换计划任务启用状态", func() {
+					number := taskNumber.Get()
+					changeTasks(func(tasks []scheduledTask) ([]scheduledTask, error) {
+						return changeTaskNumber(tasks, number, false)
+					})
+				}),
+				action("删除计划任务", func() {
+					number := taskNumber.Get()
+					changeTasks(func(tasks []scheduledTask) ([]scheduledTask, error) {
+						return changeTaskNumber(tasks, number, true)
+					})
 				}),
 				action("Sub-Store", func() {
 					cx.OpenURL("https://sub.xream.eu.org/", func(opened bool) {

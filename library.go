@@ -60,16 +60,20 @@ func (library profileLibrary) save() error {
 	if err != nil {
 		return err
 	}
+	return writeJSON(path, library)
+}
+
+func writeJSON(path string, value any) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(dir, ".profile-library-*")
+	file, err := os.CreateTemp(dir, ".stillwind-settings-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(file.Name())
-	err = json.NewEncoder(file).Encode(library)
+	err = json.NewEncoder(file).Encode(value)
 	if err = errors.Join(err, file.Sync(), file.Close()); err != nil {
 		return err
 	}
