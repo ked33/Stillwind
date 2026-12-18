@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nsgo-dev/nsgo"
@@ -31,6 +32,7 @@ func main() {
 		profileNumber := core.NewSignal(cx, "")
 		profileList := core.NewSignal(cx, "")
 		var activeController func() (controller, error)
+		var activeExit *atomic.Pointer[string]
 		groups := core.NewSignal(cx, "")
 		mode := core.NewSignal(cx, "")
 		group := core.NewSignal(cx, "")
@@ -178,17 +180,30 @@ func main() {
 				status.Set("规则集列表已更新")
 			})
 		}
+		clearActiveCore := func(message string) {
+			activeExit = nil
+			activeController = nil
+			connections.Set("")
+			groups.Set("")
+			status.Set(message)
+		}
 		startKernel := func(forceTUN bool) {
 			path := profile.Get()
+			exit := new(atomic.Pointer[string])
 			onExit := func(message string) {
+				exit.Store(&message)
 				cx.Post(func() {
-					activeController = nil
-					connections.Set("")
-					groups.Set("")
-					status.Set(message)
+					if activeExit == exit {
+						clearActiveCore(message)
+					}
 				})
 			}
 			activate := func(message string) {
+				if exited := exit.Load(); exited != nil {
+					clearActiveCore(*exited)
+					return
+				}
+				activeExit = exit
 				activeController = sync.OnceValues(func() (controller, error) { return loadController(path) })
 				groups.Set("")
 				status.Set(message)
@@ -306,12 +321,7 @@ func main() {
 				action("停止核心", func() {
 					run(func(context.Context) (string, error) {
 						return "已停止", kernel.stop()
-					}, func(message string) {
-						activeController = nil
-						connections.Set("")
-						groups.Set("")
-						status.Set(message)
-					})
+					}, clearActiveCore)
 				}),
 				input("代理模式（rule / global / direct）", mode),
 				action("应用代理模式", func() {
