@@ -568,7 +568,6 @@ func main() {
 		matchType := core.NewSignal(cx, "DOMAIN")
 		matchText := core.NewSignal(cx, "")
 		matchNumber := core.NewSignal(cx, "")
-		rulePreview := core.NewSignal(cx, "")
 		editRouting := func(action string) {
 			kind, value, policy := matchType.Get(), matchText.Get(), rulePolicy.Get()
 			number := strings.TrimSpace(matchNumber.Get())
@@ -584,6 +583,7 @@ func main() {
 				return editRule(root, number, action, line)
 			})
 		}
+		groupType := core.NewSignal(cx, "select")
 		groupMembers := core.NewSignal(cx, "")
 		groupInterval := core.NewSignal(cx, "300")
 		page := core.Stack{
