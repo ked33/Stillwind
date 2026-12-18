@@ -47,6 +47,7 @@ func main() {
 		pluginPath := core.NewSignal(cx, "")
 		pluginName := core.NewSignal(cx, "")
 		pluginNumber := core.NewSignal(cx, "")
+		pluginHooks := core.NewSignal(cx, "")
 		pluginList := core.NewSignal(cx, "")
 		var busy bool
 		var kernel coreProcess
@@ -435,6 +436,13 @@ func main() {
 				action("刷新插件列表", func() { changePlugins(nil) }),
 				core.Text{ContentFunc: pluginList.Get, Style: core.Style{Color: palette.Text}},
 				input("插件编号", pluginNumber),
+				input("自动触发器（onGenerate / onSubscribe，以空格分隔）", pluginHooks),
+				action("保存指定插件的自动触发器", func() {
+					number, hooks := pluginNumber.Get(), pluginHooks.Get()
+					changePlugins(func(_ context.Context, store *pluginLibrary) error {
+						return store.configureHooks(number, hooks)
+					})
+				}),
 				action("切换插件启用状态", func() {
 					number := pluginNumber.Get()
 					changePlugins(func(_ context.Context, store *pluginLibrary) error { return store.change(number, false) })

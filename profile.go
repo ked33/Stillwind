@@ -28,7 +28,8 @@ func importProfile(ctx context.Context, source, script, subscribeScript string) 
 	var path string
 	link, err := url.Parse(source)
 	subscribeScript = strings.TrimSpace(subscribeScript)
-	if err == nil && (link.Scheme == "https" || link.Scheme == "http") {
+	remote := err == nil && (link.Scheme == "https" || link.Scheme == "http")
+	if remote {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
 		if err != nil {
 			return "", errors.New("订阅 URL 无效")
@@ -64,11 +65,25 @@ func importProfile(ctx context.Context, source, script, subscribeScript string) 
 	if err := validateProfileYAML(data); err != nil {
 		return "", err
 	}
+	store, err := openPluginLibrary()
+	if err != nil {
+		return "", err
+	}
+	if remote {
+		data, _, err = store.transformProfile(ctx, data, true)
+		if err != nil {
+			return "", err
+		}
+	}
 	if subscribeScript != "" {
 		data, err = processSubscription(ctx, subscribeScript, data)
 		if err != nil {
 			return "", err
 		}
+	}
+	data, transformed, err := store.transformProfile(ctx, data, false)
+	if err != nil {
+		return "", err
 	}
 	script = strings.TrimSpace(script)
 	if script != "" {
@@ -76,7 +91,7 @@ func importProfile(ctx context.Context, source, script, subscribeScript string) 
 		if err != nil {
 			return "", err
 		}
-	} else if path != "" {
+	} else if path != "" && !transformed {
 		return path, nil
 	}
 	var dir string

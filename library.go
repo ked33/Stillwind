@@ -190,6 +190,14 @@ func (library *profileLibrary) addClipboard(ctx context.Context, text, script, n
 	if err := validateProfileYAML(data); err != nil {
 		return err
 	}
+	store, err := openPluginLibrary()
+	if err != nil {
+		return err
+	}
+	data, _, err = store.transformProfile(ctx, data, false)
+	if err != nil {
+		return err
+	}
 	script = strings.TrimSpace(script)
 	if script != "" {
 		generated, err := generateProfile(ctx, script, data)

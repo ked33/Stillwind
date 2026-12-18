@@ -13,6 +13,8 @@ import (
 
 func TestGenerateProfile(t *testing.T) {
 	dir := t.TempDir()
+	t.Setenv("APPDATA", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
 	path := filepath.Join(dir, "profile.yaml")
 	script := filepath.Join(dir, "generate.js")
 	input := []byte("mode: rule\nproxy-groups:\n  - name: Auto\n    use: [remote]\n")

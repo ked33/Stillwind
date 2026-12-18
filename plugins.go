@@ -19,6 +19,8 @@ type installedPlugin struct {
 	File     string
 	Source   string
 	Disabled bool
+	OnGenerate bool
+	OnSubscribe bool
 }
 
 type pluginLibrary struct {
@@ -53,6 +55,12 @@ func (store pluginLibrary) summary() string {
 		state := "已启用"
 		if plugin.Disabled {
 			state = "已停用"
+		}
+		if plugin.OnGenerate {
+			state += " · onGenerate"
+		}
+		if plugin.OnSubscribe {
+			state += " · onSubscribe"
 		}
 		fmt.Fprintf(&text, "%d. %s · %s\n", index+1, plugin.Name, state)
 	}
@@ -223,4 +231,53 @@ func (store pluginLibrary) refresh(ctx context.Context, number string) error {
 		return err
 	}
 	return os.Rename(file.Name(), path)
+}
+
+func (store *pluginLibrary) configureHooks(number, hooks string) error {
+	index, err := pluginIndex(number, len(store.plugins))
+	if err != nil {
+		return err
+	}
+	var generate, subscribe bool
+	for _, hook := range strings.Fields(hooks) {
+		switch hook {
+		case "onGenerate":
+			generate = true
+		case "onSubscribe":
+			subscribe = true
+		default:
+			return errors.New("触发器仅支持 onGenerate 和 onSubscribe，以空格分隔")
+		}
+	}
+	store.plugins[index].OnGenerate = generate
+	store.plugins[index].OnSubscribe = subscribe
+	return writeJSON(store.manifest, store.plugins)
+}
+
+func (store pluginLibrary) transformProfile(ctx context.Context, data []byte, subscription bool) ([]byte, bool, error) {
+	hook := "onGenerate"
+	transform := generateProfile
+	if subscription {
+		hook, transform = "onSubscribe", processSubscription
+	}
+	changed := false
+	for _, plugin := range store.plugins {
+		enabled := plugin.OnGenerate
+		if subscription {
+			enabled = plugin.OnSubscribe
+		}
+		if plugin.Disabled || !enabled {
+			continue
+		}
+		path, err := store.scriptPath(plugin)
+		if err != nil {
+			return nil, false, err
+		}
+		data, err = transform(ctx, path, data)
+		if err != nil {
+			return nil, false, fmt.Errorf("%s · %s：%w", plugin.Name, hook, err)
+		}
+		changed = true
+	}
+	return data, changed, nil
 }
