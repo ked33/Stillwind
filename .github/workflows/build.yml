@@ -72,7 +72,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sources=(data_dir.go profile.go script.go library.go library_transactions.go atomic_file_other.go plugins.go plugin_host.go plugin_host_extended.go plugin_modules.go plugin_compat.go plugin_edit.go plugin_mmdb.go native_plugin_bridge.go native_plugin_html.go plugin_process_other.go rules.go native_settings.go locales.go share_links.go vpn_profile.go vpn_transport_unix.go vpn_transport_unix_test.go)
+          sources=(data_dir.go profile.go script.go controller.go library.go library_transactions.go atomic_file_other.go plugins.go plugin_host.go plugin_host_extended.go plugin_modules.go plugin_compat.go plugin_edit.go plugin_mmdb.go native_plugin_bridge.go native_plugin_html.go plugin_process_other.go rules.go native_settings.go locales.go share_links.go vpn_profile.go vpn_transport_unix.go vpn_transport_unix_test.go)
           go test "${sources[@]}"
       - name: Build Windows application
         if: matrix.target == 'windows_x64'
