@@ -537,6 +537,27 @@ func main() {
 			}
 			cx.Post(poll)
 		}
+		groupFilter := core.NewSignal(cx, "")
+		groupColumns := core.NewSignal(cx, "2")
+		compactGroups := core.NewSignal(cx, false)
+		providerName := core.NewSignal(cx, "")
+		providers := core.NewSignal(cx, "")
+		showProviders := func(kind string, update bool) {
+			name := ""
+			if update {
+				name = strings.TrimSpace(providerName.Get())
+				if name == "" {
+					status.Set("请输入 Provider 名称")
+					return
+				}
+			}
+			control(func(ctx context.Context, api controller) (string, error) {
+				return api.providers(ctx, kind, name)
+			}, func(text string) {
+				providers.Set(text)
+				status.Set("Provider 已刷新")
+			})
+		}
 		page := core.Stack{
 			Style: core.Style{FlexGrow: 1, Padding: core.All(24), Gap: 10, Background: palette.Background},
 			Children: []core.Node{
@@ -812,23 +833,35 @@ func main() {
 						status.Set(message)
 					})
 				}),
+				input("按组名筛选", groupFilter),
+				input("每行成员数（1–6）", groupColumns),
+				base.Checkbox{Label: "折叠所有组成员", Checked: compactGroups.Get, OnChange: compactGroups.Set},
 				action("刷新代理组", func() {
+					filter, compact := groupFilter.Get(), compactGroups.Get()
+					columns, _ := strconv.Atoi(strings.TrimSpace(groupColumns.Get()))
 					control(func(ctx context.Context, api controller) (string, error) {
-						return api.groups(ctx)
+						return api.groupView(ctx, filter, columns, compact)
 					}, func(summary string) {
 						groups.Set(summary)
 						status.Set("代理组已刷新")
 					})
 				}),
 				core.Text{ContentFunc: groups.Get, Style: core.Style{FontSize: 14, Color: palette.Text}},
+				input("运行中的 Provider 名称", providerName),
+				action("查看节点 Provider", func() { showProviders("proxies", false) }),
+				action("更新指定节点 Provider", func() { showProviders("proxies", true) }),
+				action("查看规则 Provider", func() { showProviders("rules", false) }),
+				action("更新指定规则 Provider", func() { showProviders("rules", true) }),
+				core.Text{ContentFunc: providers.Get, Style: core.Style{Color: palette.Text}},
 				input("可选测速 URL", testURL),
 				action("测试指定节点延迟", func() {
 					name, target := node.Get(), testURL.Get()
+					timeout, _ := strconv.Atoi(strings.TrimSpace(delayTimeout.Get()))
 					control(func(ctx context.Context, api controller) (string, error) {
-						return api.proxyDelay(ctx, name, target)
+						return api.timedDelay(ctx, name, target, timeout)
 					}, status.Set)
 				}),
-				input("批量测速每个节点的超时（毫秒）", delayTimeout),
+				input("测速每个节点的超时（毫秒）", delayTimeout),
 				input("批量测速并发数", delayParallel),
 				base.Checkbox{
 					Label: "隐藏不可用节点",

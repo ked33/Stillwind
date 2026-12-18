@@ -224,46 +224,104 @@ func (c controller) selectProxy(ctx context.Context, group, name string) error {
 }
 
 func (c controller) groups(ctx context.Context) (string, error) {
+	return c.groupView(ctx, "", 1, false)
+}
+
+func (c controller) groupView(ctx context.Context, filter string, columns int, compact bool) (string, error) {
+	if columns < 1 || columns > 6 {
+		return "", errors.New("代理组列数应为 1–6")
+	}
 	var data struct {
 		Proxies map[string]struct {
-			Type string
-			Now  string
-			All  []string
+			Type, Now, ProviderName string
+			All []string
 		}
 	}
 	if err := c.request(ctx, http.MethodGet, "/proxies", "", &data); err != nil {
 		return "", err
 	}
-	names := make([]string, 0, len(data.Proxies))
+	filter = strings.ToLower(strings.TrimSpace(filter))
+	var names []string
 	for name, group := range data.Proxies {
-		if group.All != nil {
+		if group.All != nil && strings.Contains(strings.ToLower(name), filter) {
 			names = append(names, name)
 		}
 	}
 	sort.Strings(names)
 	if len(names) == 0 {
-		return "核心当前没有代理组", nil
+		return "没有匹配的代理组", nil
 	}
 	var display strings.Builder
 	for _, name := range names {
 		group := data.Proxies[name]
-		fmt.Fprintf(&display, "%s [%s] → %s\n", name, group.Type, group.Now)
-		for i, member := range group.All {
-			if i == 15 {
-				fmt.Fprintf(&display, "… 另有 %d 个成员", len(group.All)-i)
-				break
+		fmt.Fprintf(&display, "%s [%s] → %s（%d）", name, group.Type, group.Now, len(group.All))
+		if !compact {
+			for i, member := range group.All {
+				if display.Len() > 32768 {
+					return display.String() + "\n… 请按代理组名称筛选", nil
+				}
+				if i%columns == 0 {
+					display.WriteByte('\n')
+				} else {
+					display.WriteString("   │   ")
+				}
+				info := data.Proxies[member]
+				display.WriteString(member)
+				if info.Type != "" {
+					fmt.Fprintf(&display, " [%s]", info.Type)
+				}
+				if info.All != nil {
+					display.WriteString(" → " + info.Now)
+				}
+				if info.ProviderName != "" {
+					display.WriteString(" · " + info.ProviderName)
+				}
 			}
-			if i > 0 {
-				display.WriteString(" · ")
-			}
-			display.WriteString(member)
 		}
 		display.WriteByte('\n')
-		if display.Len() > 8192 {
+		if display.Len() > 32768 {
 			break
 		}
 	}
 	return strings.TrimSpace(display.String()), nil
+}
+
+func (c controller) providers(ctx context.Context, kind, update string) (string, error) {
+	if kind != "proxies" && kind != "rules" {
+		return "", errors.New("请选择节点或规则 Provider")
+	}
+	path := "/providers/" + kind
+	if update != "" {
+		if update == "." || update == ".." || strings.ContainsAny(update, "/\\?#%") {
+			return "", errors.New("无效的 Provider 名称")
+		}
+		if err := c.request(ctx, http.MethodPut, path+"/"+url.PathEscape(update), "", nil); err != nil {
+			return "", err
+		}
+	}
+	var data struct {
+		Providers map[string]struct {
+			VehicleType, UpdatedAt, Behavior string
+			RuleCount int
+			Proxies []json.RawMessage
+		}
+	}
+	if err := c.request(ctx, http.MethodGet, path, "", &data); err != nil {
+		return "", err
+	}
+	var lines []string
+	for name, provider := range data.Providers {
+		count := provider.RuleCount
+		if kind == "proxies" {
+			count = len(provider.Proxies)
+		}
+		lines = append(lines, fmt.Sprintf("%s · %s %s · %d 项 · %s", name, provider.VehicleType, provider.Behavior, count, provider.UpdatedAt))
+	}
+	sort.Strings(lines)
+	if len(lines) == 0 {
+		return "当前没有 Provider", nil
+	}
+	return strings.Join(lines, "\n"), nil
 }
 
 func delayQuery(target string, timeout int) (string, error) {
@@ -295,7 +353,14 @@ func (c controller) nodeDelay(ctx context.Context, name, query string) (int, err
 }
 
 func (c controller) proxyDelay(ctx context.Context, name, target string) (string, error) {
-	query, err := delayQuery(target, 3000)
+	return c.timedDelay(ctx, name, target, 3000)
+}
+
+func (c controller) timedDelay(ctx context.Context, name, target string, timeout int) (string, error) {
+	if timeout < 100 || timeout > 4500 {
+		return "", errors.New("测速超时应为 100–4500 毫秒")
+	}
+	query, err := delayQuery(target, timeout)
 	if err != nil {
 		return "", err
 	}
