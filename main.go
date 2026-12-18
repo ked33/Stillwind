@@ -40,6 +40,8 @@ func main() {
 		httpPort := core.NewSignal(cx, "")
 		socksPort := core.NewSignal(cx, "")
 		mixedPort := core.NewSignal(cx, "")
+		autoStartCore := core.NewSignal(cx, false)
+		autoStartTUN := core.NewSignal(cx, false)
 		autoSystemProxy := core.NewSignal(cx, false)
 		systemProxyKind := core.NewSignal(cx, "")
 		systemProxyBypass := core.NewSignal(cx, "")
@@ -126,7 +128,6 @@ func main() {
 				status.Set(message)
 			})
 		}
-		cx.Post(func() { changeLibrary(nil, "请选择或导入配置") })
 		changeTasks := func(edit func([]scheduledTask) ([]scheduledTask, error)) {
 			run(func(context.Context) (string, error) {
 				return scheduler.change(edit)
@@ -295,6 +296,39 @@ func main() {
 		startSelectedCore := func(forceTUN bool) {
 			startKernel(forceTUN, autoSystemProxy.Get(), systemProxyKind.Get(), systemProxyBypass.Get())
 		}
+		cx.Post(func() {
+			var library profileLibrary
+			var settings connectionSettings
+			var settingsErr error
+			run(func(context.Context) (string, error) {
+				libraryMu.Lock()
+				defer libraryMu.Unlock()
+				var err error
+				library, err = readLibrary()
+				if runtime.GOOS == "windows" {
+					settings, settingsErr = readConnectionSettings()
+				}
+				return "请选择或导入配置", err
+			}, func(message string) {
+				profile.Set(library.current())
+				profileList.Set(library.summary())
+				if settingsErr != nil {
+					status.Set("无法读取启动设置：" + settingsErr.Error())
+					return
+				}
+				status.Set(message)
+				if runtime.GOOS == "windows" {
+					autoStartCore.Set(settings.StartCore)
+					autoStartTUN.Set(settings.ForceTUN)
+					autoSystemProxy.Set(settings.SystemProxy)
+					systemProxyKind.Set(settings.ProxyKind)
+					systemProxyBypass.Set(settings.ProxyBypass)
+					if settings.StartCore && library.current() != "" {
+						startSelectedCore(settings.ForceTUN)
+					}
+				}
+			})
+		})
 		page := core.Stack{
 			Style: core.Style{FlexGrow: 1, Padding: core.All(24), Gap: 10, Background: palette.Background},
 			Children: []core.Node{
@@ -846,6 +880,28 @@ func main() {
 					Label: "启动核心时启用 Windows 系统代理",
 					Checked: autoSystemProxy.Get, OnChange: autoSystemProxy.Set,
 				},
+				base.Checkbox{
+					Label: "打开 Stillwind 时启动选中的核心配置",
+					Checked: autoStartCore.Get, OnChange: autoStartCore.Set,
+				},
+				base.Checkbox{
+					Label: "自动启动时启用 Windows TUN",
+					Checked: autoStartTUN.Get, OnChange: autoStartTUN.Set,
+				},
+				action("保存 Windows 连接启动设置", func() {
+					settings := connectionSettings{
+						StartCore: autoStartCore.Get(), ForceTUN: autoStartTUN.Get(),
+						SystemProxy: autoSystemProxy.Get(), ProxyKind: systemProxyKind.Get(),
+						ProxyBypass: systemProxyBypass.Get(),
+					}
+					run(func(context.Context) (string, error) {
+						path, err := connectionSettingsPath()
+						if err != nil {
+							return "", err
+						}
+						return "Windows 连接启动设置已保存", writeJSON(path, settings)
+					}, status.Set)
+				}),
 				input("系统代理端口（http / socks / mixed，留空自动）", systemProxyKind),
 				input("系统代理绕过地址（分号分隔，留空沿用系统设置）", systemProxyBypass),
 				action("启用 Windows 系统代理", func() {
