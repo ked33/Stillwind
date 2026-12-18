@@ -147,3 +147,29 @@ func (library *profileLibrary) forgetCurrent() error {
 	library.Selected = max(0, min(index, len(library.Profiles)-1))
 	return nil
 }
+
+func (library *profileLibrary) renameCurrent(name string) error {
+	if len(library.Profiles) == 0 {
+		return errors.New("请先选中配置")
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return errors.New("请输入新的配置名称")
+	}
+	library.Profiles[library.Selected].Name = name
+	return nil
+}
+
+func (library *profileLibrary) moveCurrent(offset int) error {
+	if len(library.Profiles) == 0 {
+		return errors.New("请先选中配置")
+	}
+	from := library.Selected
+	to := from + offset
+	if to < 0 || to >= len(library.Profiles) {
+		return errors.New("配置已到列表边界")
+	}
+	library.Profiles[from], library.Profiles[to] = library.Profiles[to], library.Profiles[from]
+	library.Selected = to
+	return nil
+}

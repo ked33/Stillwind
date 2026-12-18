@@ -134,6 +134,22 @@ func main() {
 						return library.selectNumber(number)
 					}, "已选中配置，下次启动时生效")
 				}),
+				action("按配置名称重命名选中项", func() {
+					name := profileName.Get()
+					changeLibrary(func(_ context.Context, library *profileLibrary) error {
+						return library.renameCurrent(name)
+					}, "已重命名配置")
+				}),
+				action("上移选中的配置", func() {
+					changeLibrary(func(_ context.Context, library *profileLibrary) error {
+						return library.moveCurrent(-1)
+					}, "已上移配置")
+				}),
+				action("下移选中的配置", func() {
+					changeLibrary(func(_ context.Context, library *profileLibrary) error {
+						return library.moveCurrent(1)
+					}, "已下移配置")
+				}),
 				action("更新选中的订阅", func() {
 					changeLibrary(func(ctx context.Context, library *profileLibrary) error {
 						return library.refresh(ctx)
