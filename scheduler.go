@@ -21,6 +21,8 @@ type scheduledTask struct {
 	Expression string
 	Disabled bool
 	RefreshSubscriptions bool
+	PluginFile string
+	PluginName string
 }
 
 type taskScheduler struct {
@@ -185,11 +187,8 @@ func appendTask(tasks []scheduledTask, path, expression string, refresh bool) ([
 	if !refresh && !filepath.IsAbs(path) {
 		return nil, errors.New("请输入任务脚本的绝对路径")
 	}
-	if len(strings.Fields(expression)) != 6 {
-		return nil, errors.New("请输入六段 Cron 表达式")
-	}
-	if _, err := taskCronParser.Parse(expression); err != nil {
-		return nil, fmt.Errorf("Cron 表达式无效：%w", err)
+	if err := validateTaskCron(expression); err != nil {
+		return nil, err
 	}
 	return append(tasks, scheduledTask{Path: path, Expression: expression, RefreshSubscriptions: refresh}), nil
 }
@@ -229,6 +228,8 @@ func (scheduler *taskScheduler) runTask(ctx context.Context, task scheduledTask)
 		batch, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
 		message, err = refreshSubscriptions(batch)
+	} else if task.PluginFile != "" {
+		message, err = runScheduledPlugin(ctx, task.PluginFile)
 	} else {
 		message, err = runTaskScript(ctx, task.Path)
 	}
@@ -274,7 +275,16 @@ func editTask(tasks []scheduledTask, number, path, expression string) ([]schedul
 	if err != nil {
 		return nil, err
 	}
-	replacement, err := appendTask(nil, path, expression, tasks[index].RefreshSubscriptions)
+	existing := tasks[index]
+	if existing.PluginFile != "" {
+		expression = strings.TrimSpace(expression)
+		if err := validateTaskCron(expression); err != nil {
+			return nil, err
+		}
+		tasks[index].Expression = expression
+		return tasks, nil
+	}
+	replacement, err := appendTask(nil, path, expression, existing.RefreshSubscriptions)
 	if err != nil {
 		return nil, err
 	}
@@ -297,8 +307,41 @@ func moveTask(tasks []scheduledTask, number string, delta int) ([]scheduledTask,
 }
 
 func (task scheduledTask) name() string {
+	if task.PluginFile != "" {
+		return task.PluginName
+	}
 	if task.RefreshSubscriptions {
 		return "更新全部订阅"
 	}
 	return filepath.Base(task.Path)
+}
+
+func validateTaskCron(expression string) error {
+	if len(strings.Fields(expression)) != 6 {
+		return errors.New("请输入六段 Cron 表达式")
+	}
+	if _, err := taskCronParser.Parse(expression); err != nil {
+		return fmt.Errorf("Cron 表达式无效：%w", err)
+	}
+	return nil
+}
+
+func appendPluginTask(tasks []scheduledTask, number, expression string) ([]scheduledTask, error) {
+	if len(tasks) >= 100 {
+		return nil, errors.New("计划任务已达 100 条")
+	}
+	expression = strings.TrimSpace(expression)
+	if err := validateTaskCron(expression); err != nil {
+		return nil, err
+	}
+	store, err := openPluginLibrary()
+	if err != nil {
+		return nil, err
+	}
+	index, err := pluginIndex(number, len(store.plugins))
+	if err != nil {
+		return nil, err
+	}
+	plugin := store.plugins[index]
+	return append(tasks, scheduledTask{Expression: expression, PluginFile: plugin.File, PluginName: plugin.Name}), nil
 }

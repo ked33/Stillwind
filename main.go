@@ -457,6 +457,12 @@ func main() {
 						return store.refresh(ctx, number)
 					})
 				}),
+				action("为指定插件添加 onTask 计划", func() {
+					number, expression := pluginNumber.Get(), taskCron.Get()
+					changeTasks(func(tasks []scheduledTask) ([]scheduledTask, error) {
+						return appendPluginTask(tasks, number, expression)
+					})
+				}),
 				action("手动触发插件 onRun", func() {
 					number := pluginNumber.Get()
 					run(func(ctx context.Context) (string, error) {

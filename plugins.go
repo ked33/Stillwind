@@ -136,7 +136,10 @@ func (store pluginLibrary) run(ctx context.Context, number string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	plugin := store.plugins[index]
+	return store.trigger(ctx, store.plugins[index], "onRun")
+}
+
+func (store pluginLibrary) trigger(ctx context.Context, plugin installedPlugin, hook string) (string, error) {
 	if plugin.Disabled {
 		return "", errors.New("插件已停用")
 	}
@@ -144,7 +147,7 @@ func (store pluginLibrary) run(ctx context.Context, number string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	output, err := runJavaScript(ctx, path, "onRun", "null", false, true)
+	output, err := runJavaScript(ctx, path, hook, "null", false, true)
 	if err != nil {
 		return "", err
 	}
@@ -280,4 +283,18 @@ func (store pluginLibrary) transformProfile(ctx context.Context, data []byte, su
 		changed = true
 	}
 	return data, changed, nil
+}
+
+func runScheduledPlugin(ctx context.Context, file string) (string, error) {
+	store, err := openPluginLibrary()
+	if err != nil {
+		return "", err
+	}
+	for _, plugin := range store.plugins {
+		if plugin.File != file {
+			continue
+		}
+		return store.trigger(ctx, plugin, "onTask")
+	}
+	return "", errors.New("计划任务引用的插件已卸载")
 }
