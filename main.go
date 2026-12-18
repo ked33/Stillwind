@@ -426,6 +426,12 @@ func main() {
 						return "运行时设置已提交", api.patchPorts(ctx, httpValue, socksValue, mixedValue, lan)
 					}, status.Set)
 				}),
+				action("查看运行中的 Mihomo 版本", func() {
+					control(func(ctx context.Context, api controller) (string, error) {
+						version, err := api.version(ctx)
+						return "Mihomo " + version, err
+					}, status.Set)
+				}),
 				action("更新 Mihomo GEO 数据", func() {
 					control(func(ctx context.Context, api controller) (string, error) {
 						return "GEO 数据已更新", api.updateGEO(ctx)

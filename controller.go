@@ -102,6 +102,19 @@ func (c controller) request(ctx context.Context, method, path, payload string, r
 	return nil
 }
 
+func (c controller) version(ctx context.Context) (string, error) {
+	var result struct {
+		Version string `json:"version"`
+	}
+	if err := c.request(ctx, http.MethodGet, "/version", "", &result); err != nil {
+		return "", err
+	}
+	if result.Version == "" {
+		return "", errors.New("Mihomo 未返回核心版本")
+	}
+	return result.Version, nil
+}
+
 func (c controller) updateGEO(ctx context.Context) error {
 	return c.request(ctx, http.MethodPost, "/configs/geo", "", nil)
 }
