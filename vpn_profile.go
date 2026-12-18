@@ -134,3 +134,39 @@ func androidVPNProfile(document *yaml.Node, descriptor int, options androidTUNOp
 	}
 	return data, err
 }
+
+func androidPackageProfile(document *yaml.Node, mode string, packages []string) ([]byte, error) {
+	if mode != "" && mode != "include-package" && mode != "exclude-package" {
+		return nil, errors.New("未知应用名单类型")
+	}
+	if mode != "" && len(packages) == 0 {
+		return nil, errors.New("请至少填写一个应用包名")
+	}
+	root := document.Content[0]
+	tun := yamlField(root, "tun")
+	if tun == nil {
+		tun = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		appendYAMLField(root, "tun", tun)
+	}
+	if tun.Kind != yaml.MappingNode {
+		return nil, errors.New("tun 必须是 YAML 映射")
+	}
+	fields := tun.Content
+	tun.Content = nil
+	for i := 0; i < len(fields); i += 2 {
+		if fields[i].Value != "include-package" && fields[i].Value != "exclude-package" {
+			tun.Content = append(tun.Content, fields[i], fields[i+1])
+		}
+	}
+	if mode != "" {
+		var list yaml.Node
+		if err := list.Encode(packages); err != nil {
+			return nil, err
+		}
+		appendYAMLField(tun, mode, &list)
+	}
+	if _, err := readAndroidTUNOptions(document); err != nil {
+		return nil, err
+	}
+	return yaml.Marshal(document)
+}

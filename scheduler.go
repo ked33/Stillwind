@@ -27,7 +27,7 @@ type scheduledTask struct {
 }
 
 type taskScheduler struct {
-	afterRuleSetsRefresh     func()
+	afterRuleSetsRefresh     func([]ruleSet)
 	afterSubscriptionRefresh func()
 	mu sync.Mutex
 	running sync.Mutex

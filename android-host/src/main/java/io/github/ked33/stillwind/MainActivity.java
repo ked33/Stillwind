@@ -5,7 +5,7 @@ import android.content.Intent;
 import android.os.Bundle;
 import android.net.VpnService;
 import dev.oneo.nsgo.NsgoView;
-import java.util.UUID;
+
 
 public final class MainActivity extends Activity {
     private static final int VPN_AUTHORIZATION = 1001;
@@ -22,6 +22,29 @@ public final class MainActivity extends Activity {
         view.handle("stillwind.vpn.stop", (data, reply) -> {
             stopService(new Intent(this, StillwindVpnService.class));
             reply.resolve(true);
+        });
+        view.handle("stillwind.vpn.restart", (data, reply) -> {
+            if (VpnService.prepare(this) != null) {
+                reply.reject("请先申请 Android VPN 授权");
+                return;
+            }
+            stopService(new Intent(this, StillwindVpnService.class));
+            startVpn(reply);
+        });
+        view.handle("stillwind.vpn.state", (data, reply) -> reply.resolve(StillwindVpnService.connection));
+        view.handle("stillwind.vpn.boot", (data, reply) -> {
+            android.content.SharedPreferences prefs = getSharedPreferences("vpn", MODE_PRIVATE);
+            boolean enabled = !prefs.getBoolean("boot", false);
+            prefs.edit().putBoolean("boot", enabled).apply();
+            reply.resolve(enabled);
+        });
+        view.handle("stillwind.vpn.settings", (data, reply) -> {
+            try {
+                startActivity(new Intent(android.provider.Settings.ACTION_VPN_SETTINGS));
+                reply.resolve(true);
+            } catch (RuntimeException failure) {
+                reply.reject("无法打开系统 VPN 设置");
+            }
         });
         setContentView(view);
     }
@@ -45,13 +68,10 @@ public final class MainActivity extends Activity {
             reply.reject("请先申请 Android VPN 授权");
             return;
         }
-        String socket = "stillwind-" + UUID.randomUUID().toString().replace("-", "");
-        Intent intent = new Intent(this, StillwindVpnService.class)
-                .setAction(StillwindVpnService.START)
-                .putExtra(StillwindVpnService.SOCKET, socket);
+        Intent intent = new Intent(this, StillwindVpnService.class).setAction(StillwindVpnService.START);
         try {
             startForegroundService(intent);
-            reply.resolve(socket);
+            reply.resolve(true);
         } catch (RuntimeException failure) {
             reply.reject("无法启动 Android VPN 前台服务");
         }

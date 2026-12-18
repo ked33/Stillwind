@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -20,6 +21,35 @@ import (
 var androidVPNLink atomic.Pointer[vpnTransport]
 
 func init() {
+	runVPNWorker = func() bool {
+		socket := os.Getenv("STILLWIND_VPN_SOCKET")
+		if socket == "" {
+			return false
+		}
+		setNativeDataDir(os.Getenv("NSGO_DATA_DIR"))
+		library, err := readLibrary()
+		if err != nil || library.current() == "" {
+			return true
+		}
+		var kernel coreProcess
+		defer kernel.close()
+		done := make(chan struct{})
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		path := library.current()
+		if _, err := kernel.startAndroid(ctx, path, socket, func(string) { close(done) }); err != nil {
+			return true
+		}
+		ready := filepath.Join(os.Getenv("NSGO_CACHE_DIR"), socket)
+		defer os.Remove(ready + ".tmp")
+		if os.WriteFile(ready+".tmp", []byte(path), 0600) != nil || os.Rename(ready+".tmp", ready) != nil {
+			return true
+		}
+		defer os.Remove(ready)
+		<-done
+		return true
+	}
+
 	dialer.DefaultSocketHook = func(network, address string, conn syscall.RawConn) error {
 		if link := androidVPNLink.Load(); link != nil {
 			return link.protect(network, address, conn)

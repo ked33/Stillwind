@@ -86,3 +86,29 @@ func TestAndroidTUNOptionsPackagePolicy(t *testing.T) {
 		t.Fatal("accepted allow and deny policies together")
 	}
 }
+
+func TestAndroidPackageProfileSwitchAndClear(t *testing.T) {
+	doc, err := parseProfileYAML([]byte("tun: {mtu: 1500, exclude-package: [old.app]}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := androidPackageProfile(doc, "include-package", []string{"new.app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err = parseProfileYAML(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts, err := readAndroidTUNOptions(doc)
+	if err != nil || opts.MTU != 1500 || !opts.OnlyPackages || len(opts.Packages) != 1 || opts.Packages[0] != "new.app" {
+		t.Fatalf("unexpected policy %+v: %v", opts, err)
+	}
+	if _, err := androidPackageProfile(doc, "include-package", nil); err == nil {
+		t.Fatal("empty allow list must not enable all apps")
+	}
+	data, err = androidPackageProfile(doc, "", nil)
+	if err != nil || strings.Contains(string(data), "-package") {
+		t.Fatalf("failed to clear policy: %v", err)
+	}
+}

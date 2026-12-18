@@ -67,3 +67,23 @@ func TestLocalRulesEmbedCachedPayload(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdatedRulesMatchGeneratedProvider(t *testing.T) {
+	set, err := newRuleSet("extra", "https://example.com/rules.mrs", "domain", "mrs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := addRuleProvider([]byte("rules: [MATCH]\n"), set, "DIRECT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "profile.yaml")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	other := set
+	other.Source += "?other"
+	if !usesUpdatedRules(path, []ruleSet{set}) || usesUpdatedRules(path, []ruleSet{other}) {
+		t.Fatal("expected only the matching cache to trigger restart")
+	}
+}

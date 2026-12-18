@@ -16,7 +16,12 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
+var runVPNWorker func() bool
+
 func main() {
+	if runVPNWorker != nil && runVPNWorker() {
+		return
+	}
 	nsgo.Run(func(cx *core.Scope) core.Node {
 		setNativeDataDir(cx.DataDir())
 		palette := cx.Palette()
@@ -38,6 +43,7 @@ func main() {
 		var activeController func() (controller, error)
 		var activeExit *atomic.Pointer[string]
 		var activeTUN bool
+		var activePath string
 		groups := core.NewSignal(cx, "")
 		httpPort := core.NewSignal(cx, "")
 		socksPort := core.NewSignal(cx, "")
@@ -80,11 +86,14 @@ func main() {
 		pluginNumber := core.NewSignal(cx, "")
 		pluginHooks := core.NewSignal(cx, "")
 		pluginList := core.NewSignal(cx, "")
-		var busy, refreshPending, rulesPending bool
+		var busy, refreshPending bool
+		var rulesPending []ruleSet
 		var applyRules func()
 		var showBackgroundRefresh func()
+		var stopped atomic.Bool
 		var kernel coreProcess
 		cx.OnQuit(func(context.Context) {
+			stopped.Store(true)
 			scheduler.close()
 			kernel.close()
 		})
@@ -104,7 +113,7 @@ func main() {
 					defer func() {
 						if !busy && refreshPending {
 							showBackgroundRefresh()
-						} else if !busy && rulesPending {
+						} else if !busy && len(rulesPending) > 0 {
 							applyRules()
 						}
 					}()
@@ -145,12 +154,21 @@ func main() {
 			})
 		}
 		applyRules = func() {
-			rulesPending = busy
-			if !busy && runtime.GOOS == "windows" && restartOnProfileChange.Get() && activeExit != nil && profile.Get() != "" {
+			if busy {
+				return
+			}
+			sets := rulesPending
+			rulesPending = nil
+			if runtime.GOOS == "windows" && restartOnProfileChange.Get() && activeExit != nil && profile.Get() == activePath && usesUpdatedRules(activePath, sets) {
 				restartWindowsCore()
 			}
 		}
-		scheduler.afterRuleSetsRefresh = func() { cx.Post(applyRules) }
+		scheduler.afterRuleSetsRefresh = func(sets []ruleSet) {
+			cx.Post(func() {
+				rulesPending = append(rulesPending, sets...)
+				applyRules()
+			})
+		}
 		scheduler.afterSubscriptionRefresh = func() { cx.Post(showBackgroundRefresh) }
 		changeLibrary := func(change func(context.Context, *profileLibrary) error, message string) {
 			var library profileLibrary
@@ -265,6 +283,7 @@ func main() {
 			})
 		}
 		clearActiveCore := func(message string) {
+			activePath = ""
 			activeExit = nil
 			activeTUN = false
 			activeController = nil
@@ -300,6 +319,7 @@ func main() {
 					clearActiveCore(*exited)
 					return
 				}
+				activePath = path
 				activeExit = exit
 				activeTUN = forceTUN
 				runningProfile.Set(filepath.Base(path))
@@ -331,14 +351,7 @@ func main() {
 						status.Set(err.Error())
 						return
 					}
-					socket, _ := result.(string)
-					run(func(ctx context.Context) (string, error) {
-						message, err := kernel.startAndroid(ctx, path, socket, onExit)
-						if err != nil {
-							cx.Post(func() { cx.CallHost("stillwind.vpn.stop", nil, nil) })
-						}
-						return message, err
-					}, activate)
+					status.Set("正在等待 VPN 服务连接…")
 				})
 			})
 		}
@@ -397,6 +410,45 @@ func main() {
 				}
 			})
 		})
+		if runtime.GOOS == "android" {
+			var last string
+			var poll func()
+			poll = func() {
+				if stopped.Load() {
+					return
+				}
+				cx.CallHost("stillwind.vpn.state", nil, func(value any, err error) {
+					if stopped.Load() {
+						return
+					}
+					snapshot, _ := value.(string)
+					if err == nil && snapshot != last {
+						last = snapshot
+						_, path, _ := strings.Cut(snapshot, "|")
+						switch path {
+						case "":
+							clearActiveCore("Android VPN 已断开")
+						case "starting":
+							status.Set("Android VPN 正在连接…")
+						case "failed":
+							clearActiveCore("VPN 启动失败，请检查授权和选中配置")
+						default:
+							activeController = sync.OnceValues(func() (controller, error) { return loadController(path) })
+							runningProfile.Set(filepath.Base(path))
+							groups.Set("")
+							connections.Set("")
+							status.Set("Android VPN 已连接")
+						}
+					}
+					time.AfterFunc(time.Second, func() {
+						if !stopped.Load() {
+							cx.Post(poll)
+						}
+					})
+				})
+			}
+			cx.Post(poll)
+		}
 		page := core.Stack{
 			Style: core.Style{FlexGrow: 1, Padding: core.All(24), Gap: 10, Background: palette.Background},
 			Children: []core.Node{
@@ -577,6 +629,16 @@ func main() {
 				}, Style: core.Style{Color: palette.Text}},
 				action("启动核心", func() { startSelectedCore(false) }),
 				action("停止核心", func() {
+					if runtime.GOOS == "android" {
+						cx.CallHost("stillwind.vpn.stop", nil, func(_ any, err error) {
+							if err != nil {
+								status.Set(err.Error())
+								return
+							}
+							clearActiveCore("正在断开 VPN…")
+						})
+						return
+					}
 					run(func(context.Context) (string, error) {
 						return "已停止", kernel.stop()
 					}, clearActiveCore)
@@ -815,7 +877,7 @@ func main() {
 						if err := set.download(ctx); err != nil {
 							return "", err
 						}
-						scheduler.afterRuleSetsRefresh()
+						scheduler.afterRuleSetsRefresh([]ruleSet{set})
 						return "规则集已更新", nil
 					}, status.Set)
 				}),
@@ -1014,6 +1076,61 @@ func main() {
 			)
 		}
 		if runtime.GOOS == "android" {
+			packages := core.NewSignal(cx, "")
+			savePackages := func(mode string) {
+				names := strings.Fields(strings.ReplaceAll(packages.Get(), ",", " "))
+				if mode == "" {
+					names = nil
+				}
+				changeLibrary(func(_ context.Context, library *profileLibrary) error {
+					doc, err := openProfileDocument(library.current())
+					if err != nil {
+						return err
+					}
+					data, err := androidPackageProfile(doc, mode, names)
+					if err != nil {
+						return err
+					}
+					return library.addGeneratedCopy(data, "Android VPN")
+				}, "已选中应用名单配置副本，重新连接后生效")
+			}
+			page.Children = append(page.Children,
+				input("应用包名，用空格或英文逗号分隔", packages),
+				action("生成仅允许这些应用的配置副本", func() { savePackages("include-package") }),
+				action("生成排除这些应用的配置副本", func() { savePackages("exclude-package") }),
+				action("生成清除应用名单的配置副本", func() { savePackages("") }),
+				action("用选中的配置重启 Android VPN", func() {
+					path := profile.Get()
+					run(func(ctx context.Context) (string, error) {
+						return "", kernel.validateProfile(ctx, path)
+					}, func(string) {
+						cx.CallHost("stillwind.vpn.restart", nil, func(_ any, err error) {
+							if err != nil {
+								status.Set(err.Error())
+								return
+							}
+							status.Set("正在重启 Android VPN…")
+						})
+					})
+				}),
+			)
+			page.Children = append(page.Children, action("打开系统 VPN 设置（始终开启）", func() {
+				cx.CallHost("stillwind.vpn.settings", nil, func(_ any, err error) {
+					if err != nil {
+						status.Set(err.Error())
+					}
+				})
+			}), action("切换 Android 开机自动连接", func() {
+				cx.CallHost("stillwind.vpn.boot", nil, func(value any, err error) {
+					if err != nil {
+						status.Set(err.Error())
+					} else if enabled, _ := value.(bool); enabled {
+						status.Set("已开启开机自动连接，请确保已授予 VPN 权限")
+					} else {
+						status.Set("已关闭开机自动连接")
+					}
+				})
+			}))
 			page.Children = append(page.Children, action("检查 Android VPN 配置", func() {
 				path := profile.Get()
 				run(func(ctx context.Context) (string, error) {

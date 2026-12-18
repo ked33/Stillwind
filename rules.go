@@ -208,12 +208,13 @@ func saveRuleSet(ctx context.Context, replacement ruleSet, editing bool) (string
 	})
 }
 
-func refreshRuleSets(ctx context.Context, onUpdated func()) (string, error) {
+func refreshRuleSets(ctx context.Context, onUpdated func([]ruleSet)) (string, error) {
 	sets, err := readRuleSets()
 	if err != nil {
 		return "", err
 	}
-	var updated, failed int
+	var updated []ruleSet
+	var failed int
 	for _, set := range sets {
 		if ctx.Err() != nil {
 			break
@@ -224,15 +225,15 @@ func refreshRuleSets(ctx context.Context, onUpdated func()) (string, error) {
 		if err := set.download(ctx); err != nil {
 			failed++
 		} else {
-			updated++
+			updated = append(updated, set)
 		}
 	}
-	summary := fmt.Sprintf("规则集更新成功 %d 个，失败 %d 个", updated, failed)
+	summary := fmt.Sprintf("规则集更新成功 %d 个，失败 %d 个", len(updated), failed)
 	if ctx.Err() != nil {
 		summary += " · 已停止剩余更新"
 	}
-	if updated > 0 && onUpdated != nil {
-		onUpdated()
+	if len(updated) > 0 && onUpdated != nil {
+		onUpdated(updated)
 	}
 	return summary, nil
 }
@@ -417,6 +418,14 @@ func (library *profileLibrary) addRuleSetCopy(set ruleSet, policy string) error 
 	if err != nil {
 		return err
 	}
+	return library.addGeneratedCopy(generated, set.Name)
+}
+
+func (library *profileLibrary) addGeneratedCopy(generated []byte, suffix string) error {
+	path := library.current()
+	if path == "" {
+		return errors.New("请先选中配置")
+	}
 	if len(generated) > maxProfileBytes {
 		return errors.New("生成配置超过 8 MiB")
 	}
@@ -424,7 +433,7 @@ func (library *profileLibrary) addRuleSetCopy(set ruleSet, policy string) error 
 	if err != nil {
 		return err
 	}
-	name := library.Profiles[library.Selected].Name + " + " + set.Name
+	name := library.Profiles[library.Selected].Name + " + " + suffix
 	library.Profiles = append(library.Profiles, savedProfile{Name: name, Path: copyPath})
 	library.Selected = len(library.Profiles) - 1
 	return nil
@@ -518,4 +527,37 @@ func (set ruleSet) localPayload() ([]string, error) {
 		return nil, errors.New("规则集 YAML 必须包含 payload 列表")
 	}
 	return decoded.Payload, nil
+}
+
+func usesUpdatedRules(path string, sets []ruleSet) bool {
+	data, err := readProfileBytes(path)
+	if err != nil {
+		return false
+	}
+	document, err := parseProfileYAML(data)
+	if err != nil {
+		return false
+	}
+	providers := yamlField(document.Content[0], "rule-providers")
+	if providers == nil || providers.Kind != yaml.MappingNode {
+		return false
+	}
+	updated := make(map[string]ruleSet)
+	for _, set := range sets {
+		if !filepath.IsAbs(set.Source) {
+			updated["./rules/stillwind-"+set.cacheName()] = set
+		}
+	}
+	for i := 1; i < len(providers.Content); i += 2 {
+		var spec struct {
+			Type, URL, Path, Format, Behavior string
+		}
+		if providers.Content[i].Decode(&spec) != nil || spec.Type != "http" {
+			continue
+		}
+		if set, ok := updated[spec.Path]; ok && set.Source == spec.URL && set.Format == spec.Format && set.Behavior == spec.Behavior {
+			return true
+		}
+	}
+	return false
 }
