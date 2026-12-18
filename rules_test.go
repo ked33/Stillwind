@@ -1,0 +1,37 @@
+package main
+
+import (
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+func TestAddRuleProviderPreservesRuleOrder(t *testing.T) {
+	set, err := newRuleSet("extra", "https://example.com/rules.mrs", "domain", "mrs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := []byte("rules:\n- DOMAIN,example.com,DIRECT\n- MATCH,REJECT\nproxy-providers:\n  existing:\n    type: file\n")
+	generated, err := addRuleProvider(source, set, "DIRECT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config struct {
+		Rules []string
+		Rulesets map[string]map[string]any `yaml:"rule-providers"`
+		Proxies map[string]map[string]any `yaml:"proxy-providers"`
+	}
+	if err := yaml.Unmarshal(generated, &config); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(config.Rules, "|"); got != "DOMAIN,example.com,DIRECT|RULE-SET,extra,DIRECT|MATCH,REJECT" {
+		t.Fatalf("unexpected rule order %q", got)
+	}
+	if config.Rulesets["extra"]["format"] != "mrs" || config.Proxies["existing"]["type"] != "file" {
+		t.Fatalf("unexpected providers %#v %#v", config.Rulesets, config.Proxies)
+	}
+	if _, err := addRuleProvider(generated, set, "DIRECT"); err == nil {
+		t.Fatal("accepted a duplicate provider")
+	}
+}

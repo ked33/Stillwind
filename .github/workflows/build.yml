@@ -38,7 +38,7 @@ jobs:
           persist-credentials: false
       - run: go mod edit -replace github.com/nsgo-dev/nsgo=./.nsgo/upstream
       - name: Test Go services
-        run: go test profile.go script.go script_test.go controller.go controller_test.go library.go scheduler.go scheduler_test.go
+        run: go test profile.go script.go script_test.go controller.go controller_test.go library.go scheduler.go scheduler_test.go rules.go rules_test.go
       - run: go run github.com/nsgo-dev/nsgo/cmd/nsgo build -target ${{ matrix.target }}
       - name: Bundle Mihomo
         if: matrix.target == 'windows_x64'
