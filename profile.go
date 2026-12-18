@@ -32,6 +32,7 @@ type subscriptionOptions struct {
 	Direct bool
 	Headers map[string]string
 	Body string
+	UsageOverride string
 }
 
 func parseSubscriptionOptions(value string) (subscriptionOptions, error) {
@@ -55,6 +56,7 @@ type subscriptionStats struct {
 	Upload, Download, Total uint64
 	Expire, Updated int64
 	Nodes int
+	Website string
 }
 
 func parseUsage(header string) subscriptionStats {
@@ -149,7 +151,16 @@ func fetchProfile(ctx context.Context, source, script, subscribeScript string, o
 		if err != nil {
 			return "", err
 		}
-		usage = parseUsage(resp.Header.Get("Subscription-Userinfo"))
+		usageHeader := resp.Header.Get("Subscription-Userinfo")
+		if options.UsageOverride != "" {
+			usageHeader = options.UsageOverride
+		}
+		usage = parseUsage(usageHeader)
+		website := strings.TrimSpace(resp.Header.Get("Profile-Web-Page-Url"))
+		if link, err := url.Parse(website); err == nil && link.User == nil &&
+			(link.Scheme == "https" || link.Scheme == "http") && link.Hostname() != "" {
+			usage.Website = link.String()
+		}
 		if resp.StatusCode != http.StatusOK {
 			resp.Body.Close()
 			return "", fmt.Errorf("订阅服务器返回 HTTP %d", resp.StatusCode)

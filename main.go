@@ -603,7 +603,7 @@ func main() {
 				},
 				input("可选 onSubscribe JavaScript 文件路径", subscribeScript),
 				input("可选配置名称", profileName),
-				input("订阅请求 JSON（UserAgent、Method、Timeout、Direct、Headers、Body）", subscriptionRequest),
+				input("订阅请求 JSON（UserAgent、Method、Timeout、Direct、Headers、Body、UsageOverride）", subscriptionRequest),
 				action("保存请求参数并更新选中订阅", func() {
 					options, err := parseSubscriptionOptions(subscriptionRequest.Get())
 					if err != nil {
@@ -687,6 +687,34 @@ func main() {
 						entry.SubscriptionPaused = !entry.SubscriptionPaused
 						return nil
 					}, "已切换订阅的批量刷新状态")
+				}),
+				action("打开选中订阅的官网", func() {
+					run(func(context.Context) (string, error) {
+						libraryMu.Lock()
+						defer libraryMu.Unlock()
+						library, err := readLibrary()
+						if err != nil {
+							return "", err
+						}
+						entry, err := library.selectedSubscription()
+						if err != nil {
+							return "", err
+						}
+						if entry.Stats.Website == "" {
+							return "", errors.New("订阅未提供官网链接")
+						}
+						return entry.Stats.Website, nil
+					}, func(website string) {
+						if !isSubscriptionSource(website) {
+							status.Set("订阅官网链接无效")
+							return
+						}
+						cx.OpenURL(website, func(opened bool) {
+							if !opened {
+								status.Set("无法打开订阅官网")
+							}
+						})
+					})
 				}),
 				action("复制选中订阅的链接", func() {
 					run(func(context.Context) (string, error) {
