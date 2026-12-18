@@ -18,6 +18,7 @@ type savedProfile struct {
 	Path   string
 	Source string
 	Script string
+	SubscribeScript string
 }
 
 type profileLibrary struct {
@@ -103,8 +104,8 @@ func (library *profileLibrary) selectNumber(number string) error {
 	return nil
 }
 
-func (library *profileLibrary) add(ctx context.Context, source, script, name string) error {
-	path, err := importProfile(ctx, source, script)
+func (library *profileLibrary) add(ctx context.Context, source, script, subscribeScript, name string) error {
+	path, err := importProfile(ctx, source, script, subscribeScript)
 	if err != nil {
 		return err
 	}
@@ -113,7 +114,7 @@ func (library *profileLibrary) add(ctx context.Context, source, script, name str
 		name = filepath.Base(path)
 	}
 	library.Profiles = append(library.Profiles, savedProfile{
-		Name: name, Path: path, Source: source, Script: script,
+		Name: name, Path: path, Source: source, Script: script, SubscribeScript: subscribeScript,
 	})
 	library.Selected = len(library.Profiles) - 1
 	return nil
@@ -128,7 +129,7 @@ func (library *profileLibrary) refresh(ctx context.Context) error {
 	if err != nil || (link.Scheme != "http" && link.Scheme != "https") {
 		return errors.New("当前配置来自本地文件，无需下载更新")
 	}
-	path, err := importProfile(ctx, profile.Source, profile.Script)
+	path, err := importProfile(ctx, profile.Source, profile.Script, profile.SubscribeScript)
 	if err != nil {
 		return err
 	}

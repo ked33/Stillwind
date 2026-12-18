@@ -100,3 +100,45 @@ func scriptExecutionError(ctx context.Context, hook string) error {
 	}
 	return fmt.Errorf("JavaScript 执行失败，请检查脚本语法和 %s 定义", hook)
 }
+
+func processSubscription(ctx context.Context, path string, data []byte) ([]byte, error) {
+	var root yaml.Node
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		return nil, err
+	}
+	if len(root.Content) != 1 || root.Content[0].Kind != yaml.MappingNode {
+		return nil, errors.New("需要非空的 Mihomo YAML 配置")
+	}
+	fields := root.Content[0].Content
+	for i := 0; i < len(fields); i += 2 {
+		if fields[i].Value != "proxies" {
+			continue
+		}
+		original := fields[i+1]
+		var proxies []map[string]any
+		if err := original.Decode(&proxies); err != nil {
+			return nil, errors.New("无法读取订阅的内联节点")
+		}
+		if proxies == nil {
+			proxies = []map[string]any{}
+		}
+		output, err := runScriptHook(ctx, path, "onSubscribe", proxies)
+		if err != nil {
+			return nil, err
+		}
+		var result yaml.Node
+		if err := yaml.Unmarshal(output, &result); err != nil || len(result.Content) != 1 || result.Content[0].Kind != yaml.SequenceNode {
+			return nil, errors.New("onSubscribe 必须返回节点数组")
+		}
+		for _, proxy := range result.Content[0].Content {
+			if proxy.Kind != yaml.MappingNode {
+				return nil, errors.New("onSubscribe 返回的节点必须是对象")
+			}
+		}
+		anchor := original.Anchor
+		*original = *result.Content[0]
+		original.Anchor = anchor
+		return yaml.Marshal(&root)
+	}
+	return data, nil
+}

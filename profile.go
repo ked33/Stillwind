@@ -19,7 +19,7 @@ const maxProfileBytes = 8 << 20
 
 var profileClient = &http.Client{Timeout: 30 * time.Second}
 
-func importProfile(ctx context.Context, source, script string) (string, error) {
+func importProfile(ctx context.Context, source, script, subscribeScript string) (string, error) {
 	source = strings.TrimSpace(source)
 	if source == "" {
 		return "", errors.New("请输入配置文件路径或订阅 URL")
@@ -27,6 +27,7 @@ func importProfile(ctx context.Context, source, script string) (string, error) {
 	var reader io.ReadCloser
 	var path string
 	link, err := url.Parse(source)
+	subscribeScript = strings.TrimSpace(subscribeScript)
 	if err == nil && (link.Scheme == "https" || link.Scheme == "http") {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
 		if err != nil {
@@ -42,6 +43,9 @@ func importProfile(ctx context.Context, source, script string) (string, error) {
 		}
 		reader = resp.Body
 	} else {
+		if subscribeScript != "" {
+			return "", errors.New("onSubscribe 仅用于 HTTP(S) 订阅")
+		}
 		path, err = filepath.Abs(source)
 		if err != nil {
 			return "", err
@@ -59,6 +63,12 @@ func importProfile(ctx context.Context, source, script string) (string, error) {
 	}
 	if err := validateProfileYAML(data); err != nil {
 		return "", err
+	}
+	if subscribeScript != "" {
+		data, err = processSubscription(ctx, subscribeScript, data)
+		if err != nil {
+			return "", err
+		}
 	}
 	script = strings.TrimSpace(script)
 	if script != "" {

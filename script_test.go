@@ -24,7 +24,7 @@ func TestGenerateProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	generated, err := importProfile(context.Background(), path, script)
+	generated, err := importProfile(context.Background(), path, script, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,5 +60,28 @@ func TestGenerateProfileInterrupt(t *testing.T) {
 	defer cancel()
 	if _, err := generateProfile(ctx, script, []byte("mode: rule")); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected deadline exceeded, got %v", err)
+	}
+}
+
+func TestSubscriptionHookPreservesProviders(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "subscribe.js")
+	code := "function onSubscribe(proxies) { proxies[0].name = 'renamed'; return proxies; }"
+	if err := os.WriteFile(path, []byte(code), 0600); err != nil {
+		t.Fatal(err)
+	}
+	input := []byte("proxies:\n- name: original\n  type: direct\nproxy-groups:\n- name: Auto\n  use: [remote]\n")
+	output, err := processSubscription(context.Background(), path, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config struct {
+		Proxies []struct{ Name string }
+		Groups  []struct{ Use []string } `yaml:"proxy-groups"`
+	}
+	if err := yaml.Unmarshal(output, &config); err != nil {
+		t.Fatal(err)
+	}
+	if len(config.Proxies) != 1 || config.Proxies[0].Name != "renamed" || len(config.Groups) != 1 || len(config.Groups[0].Use) != 1 || config.Groups[0].Use[0] != "remote" {
+		t.Fatalf("unexpected config %#v", config)
 	}
 }

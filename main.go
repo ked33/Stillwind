@@ -18,6 +18,7 @@ func main() {
 		status := core.NewSignal(cx, "请选择本地 YAML 或完整配置订阅")
 		source := core.NewSignal(cx, "")
 		script := core.NewSignal(cx, "")
+		subscribeScript := core.NewSignal(cx, "")
 		profile := core.NewSignal(cx, "")
 		profileName := core.NewSignal(cx, "")
 		exportPath := core.NewSignal(cx, "")
@@ -120,11 +121,12 @@ func main() {
 					OnChange: script.Set,
 					Style: core.Style{Padding: core.All(8), Color: palette.Text},
 				},
+				input("可选 onSubscribe JavaScript 文件路径", subscribeScript),
 				input("可选配置名称", profileName),
 				action("导入配置", func() {
-					sourceText, hook, name := source.Get(), script.Get(), profileName.Get()
+					sourceText, hook, subscriptionHook, name := source.Get(), script.Get(), subscribeScript.Get(), profileName.Get()
 					changeLibrary(func(ctx context.Context, library *profileLibrary) error {
-						return library.add(ctx, sourceText, hook, name)
+						return library.add(ctx, sourceText, hook, subscriptionHook, name)
 					}, "已导入并选中配置")
 				}),
 				action("从剪贴板导入 YAML", func() {
