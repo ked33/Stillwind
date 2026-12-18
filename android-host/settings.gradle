@@ -9,6 +9,18 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
+        ivy {
+            url = file(providers.gradleProperty('nsgoAarDir').get())
+            patternLayout {
+                artifact '[artifact].[ext]'
+            }
+            metadataSources {
+                artifact()
+            }
+            content {
+                includeModule('io.github.ked33.local', 'Stillwind')
+            }
+        }
         google()
         mavenCentral()
     }

@@ -74,7 +74,7 @@ jobs:
             echo 'Expected one Stillwind.aar' >&2
             exit 1
           fi
-          gradle --no-daemon -p android-host -PnsgoAar="$(realpath "${libraries[0]}")" assembleDebug
+          gradle --no-daemon -p android-host -PnsgoAarDir="$(dirname "$(realpath "${libraries[0]}")")" assembleDebug
           mkdir -p dist/releases
           cp android-host/build/outputs/apk/debug/*-debug.apk dist/releases/Stillwind-android-arm64.apk
       - name: Bundle Mihomo
