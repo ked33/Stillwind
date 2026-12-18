@@ -282,10 +282,96 @@ func main() {
 				status.Set("规则集列表已更新")
 			})
 		}
+		var monitor connectionMonitor
+		var generation uint64
+		var sampling bool
+		autoRefresh := core.NewSignal(cx, false)
+		showClosed := core.NewSignal(cx, false)
+		fields := core.NewSignal(cx, "")
+		speed := core.NewSignal(cx, "")
+		detail := core.NewSignal(cx, "")
+		resetMonitor := func() {
+			generation++
+			monitor = connectionMonitor{}
+			speed.Set("")
+			detail.Set("")
+			connections.Set("")
+		}
+		renderConnections := func() {
+			snapshot := monitor.current
+			if showClosed.Get() {
+				snapshot = monitor.history()
+			}
+			text, err := snapshot.render(connectionQuery.Get(), connectionOrder.Get(), fields.Get(), showClosed.Get())
+			if err != nil {
+				connections.Set(err.Error())
+				return
+			}
+			connections.Set(text)
+		}
+		refreshConnections := func() {
+			if sampling {
+				return
+			}
+			if activeController == nil {
+				status.Set("请先启动核心")
+				return
+			}
+			sampling = true
+			get, epoch := activeController, generation
+			go func() {
+				api, err := get()
+				var snapshot controllerConnections
+				if err == nil {
+					snapshot, err = api.connections(context.Background())
+				}
+				at := time.Now()
+				if stopped.Load() {
+					return
+				}
+				cx.Post(func() {
+					sampling = false
+					if epoch != generation {
+						return
+					}
+					if err != nil {
+						connections.Set(err.Error())
+						return
+					}
+					monitor.sample(snapshot, at)
+					speed.Set(monitor.rates())
+					renderConnections()
+				})
+			}()
+		}
+		logLevel := core.NewSignal(cx, "")
+		liveLogs := core.NewSignal(cx, false)
+		refreshLogs := func() {
+			logs.Set(filterCoreLogs(kernel.logSnapshot(), logKeyword.Get(), logLevel.Get()))
+		}
+		var tick func()
+		tick = func() {
+			if stopped.Load() {
+				return
+			}
+			if autoRefresh.Get() && activeController != nil {
+				refreshConnections()
+			}
+			if liveLogs.Get() {
+				refreshLogs()
+			}
+			time.AfterFunc(time.Second, func() {
+				if !stopped.Load() {
+					cx.Post(tick)
+				}
+			})
+		}
+		cx.Post(tick)
 		clearActiveCore := func(message string) {
 			activePath = ""
 			activeExit = nil
 			activeTUN = false
+			resetMonitor()
 			activeController = nil
 			runningProfile.Set("")
 			connections.Set("")
@@ -323,6 +409,7 @@ func main() {
 				activeExit = exit
 				activeTUN = forceTUN
 				runningProfile.Set(filepath.Base(path))
+				resetMonitor()
 				activeController = sync.OnceValues(func() (controller, error) { return loadController(path) })
 				groups.Set("")
 				status.Set(message)
@@ -433,6 +520,7 @@ func main() {
 						case "failed":
 							clearActiveCore("VPN 启动失败，请检查授权和选中配置")
 						default:
+							resetMonitor()
 							activeController = sync.OnceValues(func() (controller, error) { return loadController(path) })
 							runningProfile.Set(filepath.Base(path))
 							groups.Set("")
@@ -764,26 +852,42 @@ func main() {
 				core.Text{ContentFunc: delayResults.Get, Style: core.Style{Color: palette.Text}},
 				input("搜索活动连接（域名 / IP / 进程 / 规则）", connectionQuery),
 				input("连接排序（upload / download，留空使用核心顺序）", connectionOrder),
-				action("刷新连接概览", func() {
-					query, order := connectionQuery.Get(), connectionOrder.Get()
-					control(func(ctx context.Context, api controller) (string, error) {
-						return api.connectionSummary(ctx, query, order)
-					}, func(summary string) {
-						connections.Set(summary)
-						status.Set("连接概览已刷新")
-					})
+				input("连接列及顺序：id host rule process ip network chain upload download", fields),
+				base.Checkbox{Label: "每秒采样连接和流量（取消勾选即暂停）", Checked: autoRefresh.Get, OnChange: autoRefresh.Set},
+				base.Checkbox{Label: "显示最近关闭的连接", Checked: showClosed.Get, OnChange: func(value bool) {
+					showClosed.Set(value)
+					renderConnections()
+				}},
+				action("刷新连接概览", refreshConnections),
+				action("清空已关闭记录", func() {
+					monitor.closed = nil
+					detail.Set("")
+					renderConnections()
 				}),
+				core.Text{ContentFunc: speed.Get, Style: core.Style{FontSize: 13, Color: palette.Text}},
 				core.Text{ContentFunc: connections.Get, Style: core.Style{FontSize: 14, Color: palette.Text}},
 				input("连接 ID", connectionID),
 				action("查看指定连接的详情", func() {
-					id := connectionID.Get()
+					id := strings.TrimSpace(connectionID.Get())
+					if showClosed.Get() {
+						text, err := monitor.history().details(id)
+						if err != nil {
+							status.Set(err.Error())
+							return
+						}
+						detail.Set(text)
+						return
+					}
+					epoch := generation
 					control(func(ctx context.Context, api controller) (string, error) {
 						return api.connectionDetails(ctx, id)
-					}, func(details string) {
-						connections.Set(details)
-						status.Set("已读取连接详情")
+					}, func(text string) {
+						if epoch == generation {
+							detail.Set(text)
+						}
 					})
 				}),
+				core.Text{ContentFunc: detail.Get, Style: core.Style{FontSize: 14, Color: palette.Text}},
 				action("关闭指定连接", func() {
 					id := connectionID.Get()
 					control(func(ctx context.Context, api controller) (string, error) {
@@ -1046,23 +1150,9 @@ func main() {
 					}, status.Set)
 				}),
 				input("核心日志关键字（留空显示全部）", logKeyword),
-				action("刷新核心日志", func() {
-					text := kernel.logSnapshot()
-					if keyword := strings.ToLower(strings.TrimSpace(logKeyword.Get())); keyword != "" {
-						var matches strings.Builder
-						for _, line := range strings.Split(text, "\n") {
-							if strings.Contains(strings.ToLower(line), keyword) {
-								matches.WriteString(line)
-								matches.WriteByte('\n')
-							}
-						}
-						text = strings.TrimSuffix(matches.String(), "\n")
-					}
-					logs.Set(text)
-					if text == "" {
-						status.Set("当前没有核心日志")
-					}
-				}),
+				input("日志级别（debug / info / warning / error，留空全部）", logLevel),
+				base.Checkbox{Label: "实时刷新日志", Checked: liveLogs.Get, OnChange: liveLogs.Set},
+				action("刷新核心日志", refreshLogs),
 				action("复制显示的日志", func() {
 					if text := logs.Get(); text != "" {
 						cx.SetClipboard(text)

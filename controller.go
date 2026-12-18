@@ -408,22 +408,42 @@ func (c controller) connections(ctx context.Context) (controllerConnections, err
 }
 
 func (c controller) connectionSummary(ctx context.Context, query, order string) (string, error) {
+	result, err := c.connections(ctx)
+	if err != nil {
+		return "", err
+	}
+	return result.render(query, order, "", false)
+}
+
+func (result controllerConnections) render(query, order, fields string, closed bool) (string, error) {
 	order = strings.ToLower(strings.TrimSpace(order))
 	switch order {
 	case "", "upload", "download":
 	default:
 		return "", errors.New("连接排序请输入 upload 或 download，留空使用核心顺序")
 	}
-	result, err := c.connections(ctx)
-	if err != nil {
-		return "", err
+	columns := strings.Fields(strings.ReplaceAll(fields, ",", " "))
+	if len(columns) == 0 {
+		columns = []string{"id", "host", "rule"}
+	}
+	for _, key := range columns {
+		switch key {
+		case "id", "host", "rule", "process", "ip", "network", "chain", "upload", "download":
+		default:
+			return "", fmt.Errorf("未知连接列 %q", key)
+		}
 	}
 	var display strings.Builder
-	fmt.Fprintf(&display, "活动连接 %d · 上传 %d KiB · 下载 %d KiB", len(result.Connections), result.UploadTotal>>10, result.DownloadTotal>>10)
+	if closed {
+		fmt.Fprintf(&display, "已关闭连接 %d", len(result.Connections))
+	} else {
+		fmt.Fprintf(&display, "活动连接 %d · 上传 %d KiB · 下载 %d KiB", len(result.Connections), result.UploadTotal>>10, result.DownloadTotal>>10)
+	}
 	if result.Memory > 0 {
 		fmt.Fprintf(&display, " · 内存 %d KiB", result.Memory>>10)
 	}
 	if order != "" {
+		result.Connections = slices.Clone(result.Connections)
 		sort.SliceStable(result.Connections, func(i, j int) bool {
 			left, right := result.Connections[i], result.Connections[j]
 			if order == "upload" {
@@ -453,12 +473,24 @@ func (c controller) connectionSummary(ctx context.Context, query, order string) 
 		if host == "" {
 			host = metadata.DestinationIP
 		}
-		fmt.Fprintf(&display, "\n%s · %s · %s", connection.ID, host, connection.Rule)
+		values := map[string]string{
+			"id": connection.ID, "host": host, "rule": connection.Rule,
+			"process": metadata.Process, "ip": metadata.DestinationIP, "network": metadata.Network,
+			"chain": strings.Join(connection.Chains, " → "),
+			"upload": strconv.FormatUint(connection.Upload, 10), "download": strconv.FormatUint(connection.Download, 10),
+		}
+		display.WriteByte('\n')
+		for i, key := range columns {
+			if i > 0 {
+				display.WriteString(" · ")
+			}
+			display.WriteString(values[key])
+		}
 	}
 	if matches > 20 {
 		fmt.Fprintf(&display, "\n… 另有 %d 条匹配连接", matches-20)
 	} else if matches == 0 && query != "" {
-		display.WriteString("\n没有匹配的活动连接")
+		display.WriteString("\n没有匹配的连接")
 	}
 	return display.String(), nil
 }
@@ -472,6 +504,10 @@ func (c controller) connectionDetails(ctx context.Context, id string) (string, e
 	if err != nil {
 		return "", err
 	}
+	return result.details(id)
+}
+
+func (result controllerConnections) details(id string) (string, error) {
 	for _, connection := range result.Connections {
 		if connection.ID != id {
 			continue
@@ -518,4 +554,94 @@ func (c controller) closeGroupConnections(ctx context.Context, group string) err
 		}
 	}
 	return nil
+}
+
+type connectionMonitor struct {
+	current controllerConnections
+	closed []controllerConnection
+	at time.Time
+	up, down []float64
+}
+
+func (m *connectionMonitor) sample(next controllerConnections, now time.Time) {
+	if !m.at.IsZero() && !now.After(m.at) {
+		return
+	}
+	if !m.at.IsZero() && (next.UploadTotal < m.current.UploadTotal || next.DownloadTotal < m.current.DownloadTotal) {
+		*m = connectionMonitor{}
+	}
+	if !m.at.IsZero() {
+		seconds := now.Sub(m.at).Seconds()
+		appendRate := func(history []float64, delta uint64) []float64 {
+			if len(history) == 60 {
+				copy(history, history[1:])
+				history = history[:59]
+			}
+			return append(history, float64(delta)/seconds/1024)
+		}
+		m.up = appendRate(m.up, next.UploadTotal-m.current.UploadTotal)
+		m.down = appendRate(m.down, next.DownloadTotal-m.current.DownloadTotal)
+		active := make(map[string]struct{}, len(next.Connections))
+		for _, c := range next.Connections {
+			active[c.ID] = struct{}{}
+		}
+		for _, c := range m.current.Connections {
+			if _, ok := active[c.ID]; ok || c.ID == "" {
+				continue
+			}
+			if len(m.closed) == 200 {
+				copy(m.closed, m.closed[1:])
+				m.closed = m.closed[:199]
+			}
+			m.closed = append(m.closed, c)
+		}
+	}
+	m.at, m.current = now, next
+}
+
+func (m *connectionMonitor) history() controllerConnections {
+	rows := slices.Clone(m.closed)
+	slices.Reverse(rows)
+	return controllerConnections{Connections: rows}
+}
+
+func (m *connectionMonitor) rates() string {
+	if len(m.up) == 0 {
+		return "等待下一次流量采样"
+	}
+	peak := max(slices.Max(m.up), slices.Max(m.down), 1)
+	line := func(data []float64) string {
+		const levels = "▁▂▃▄▅▆▇█"
+		var out strings.Builder
+		for _, rate := range data {
+			out.WriteRune([]rune(levels)[int(rate/peak*7)])
+		}
+		return fmt.Sprintf("%.1f KiB/s %s", data[len(data)-1], out.String())
+	}
+	return "↑ " + line(m.up) + "\n↓ " + line(m.down)
+}
+
+func filterCoreLogs(text, keyword, level string) string {
+	keyword = strings.ToLower(strings.TrimSpace(keyword))
+	level = strings.ToLower(strings.TrimSpace(level))
+	if level == "warn" {
+		level = "warning"
+	}
+	if keyword == "" && level == "" {
+		return text
+	}
+	var out strings.Builder
+	for _, line := range strings.Split(text, "\n") {
+		lower := strings.ToLower(line)
+		if !strings.Contains(lower, keyword) {
+			continue
+		}
+		if level != "" && !strings.Contains(lower, "level="+level) && !strings.Contains(lower, "["+level+"]") &&
+			!(level == "warning" && (strings.Contains(lower, "[warn]") || strings.Contains(lower, "level=warn"))) {
+			continue
+		}
+		out.WriteString(line)
+		out.WriteByte('\n')
+	}
+	return strings.TrimSuffix(out.String(), "\n")
 }

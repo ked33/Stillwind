@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestControllerDiagnostics(t *testing.T) {
@@ -134,5 +135,27 @@ func TestGroupDelaysRanksAvailableAndHidesFailures(t *testing.T) {
 	want := "3/3 已测 · 2 可用\nFast · 20 ms\nSlow · 200 ms"
 	if err != nil || got != want {
 		t.Fatalf("group delays = %q, %v; want %q", got, err, want)
+	}
+}
+
+func TestMonitorTransitions(t *testing.T) {
+	var m connectionMonitor
+	at := time.Unix(100, 0)
+	one := controllerConnection{ID: "one", Rule: "DIRECT"}
+	m.sample(controllerConnections{Connections: []controllerConnection{one}}, at)
+	m.sample(controllerConnections{UploadTotal: 4096}, at.Add(2*time.Second))
+	if !strings.Contains(m.rates(), "2.0 KiB/s") || len(m.closed) != 1 {
+		t.Fatal(m.rates(), m.closed)
+	}
+	text, err := m.history().render("direct", "", "rule,id", true)
+	if err != nil || !strings.Contains(text, "DIRECT · one") {
+		t.Fatal(text, err)
+	}
+	m.sample(controllerConnections{}, at.Add(3*time.Second))
+	if len(m.closed) > 0 || len(m.up) > 0 {
+		t.Fatal("stale history after counter reset")
+	}
+	if got := filterCoreLogs("level=info ok\nlevel=warning SLOW\n[warn] other", "slow", "warn"); got != "level=warning SLOW" {
+		t.Fatal(got)
 	}
 }
