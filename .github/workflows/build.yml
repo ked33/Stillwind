@@ -39,7 +39,35 @@ jobs:
       - run: go mod edit -replace github.com/nsgo-dev/nsgo=./.nsgo/upstream
       - name: Test Go services
         run: go test data_dir.go profile.go script.go script_test.go controller.go controller_test.go library.go scheduler.go scheduler_test.go rules.go rules_test.go plugins.go plugins_test.go tun_profile.go tun_profile_test.go vpn_profile.go vpn_profile_test.go
-      - run: go run github.com/nsgo-dev/nsgo/cmd/nsgo build -target ${{ matrix.target }}
+      - name: Build Windows application
+        if: matrix.target == 'windows_x64'
+        run: go run github.com/nsgo-dev/nsgo/cmd/nsgo build -target windows_x64
+      - name: Build Android NSGo library
+        if: matrix.target == 'android_arm64'
+        run: go run github.com/nsgo-dev/nsgo/cmd/nsgo build -embed -target android_arm64
+      - uses: actions/setup-java@v4
+        if: matrix.target == 'android_arm64'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        if: matrix.target == 'android_arm64'
+        with:
+          gradle-version: '8.13'
+      - name: Package Android host
+        if: matrix.target == 'android_arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-36'
+          mapfile -t libraries < <(find dist -type f -name 'Stillwind.aar')
+          if [[ ${#libraries[@]} != 1 ]]; then
+            echo 'Expected one Stillwind.aar' >&2
+            exit 1
+          fi
+          gradle --no-daemon -p android-host -PnsgoAar="$(realpath "${libraries[0]}")" assembleDebug
+          mkdir -p dist/releases
+          cp android-host/build/outputs/apk/debug/*-debug.apk dist/releases/Stillwind-android-arm64.apk
       - name: Bundle Mihomo
         if: matrix.target == 'windows_x64'
         shell: pwsh
