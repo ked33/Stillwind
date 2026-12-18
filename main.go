@@ -40,6 +40,8 @@ func main() {
 		httpPort := core.NewSignal(cx, "")
 		socksPort := core.NewSignal(cx, "")
 		mixedPort := core.NewSignal(cx, "")
+		systemProxyKind := core.NewSignal(cx, "")
+		systemProxyBypass := core.NewSignal(cx, "")
 		allowLAN := core.NewSignal(cx, "")
 		mode := core.NewSignal(cx, "")
 		closeOnChange := core.NewSignal(cx, false)
@@ -803,9 +805,12 @@ func main() {
 						return "Mihomo 配置校验通过", kernel.validateProfile(ctx, path)
 					}, status.Set)
 				}),
+				input("系统代理端口（http / socks / mixed，留空自动）", systemProxyKind),
+				input("系统代理绕过地址（分号分隔，留空沿用系统设置）", systemProxyBypass),
 				action("启用 Windows 系统代理", func() {
+					kind, bypass := systemProxyKind.Get(), systemProxyBypass.Get()
 					run(func(context.Context) (string, error) {
-						return "系统代理已启用", kernel.enableSystemProxy()
+						return "系统代理已启用", kernel.enableSystemProxy(kind, bypass)
 					}, status.Set)
 				}),
 				action("恢复 Windows 系统代理", func() {

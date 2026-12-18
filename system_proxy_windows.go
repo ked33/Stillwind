@@ -23,11 +23,13 @@ type proxyRegistry struct {
 	server     string
 	hasEnabled bool
 	hasServer  bool
+	override string
+	hasOverride bool
 }
 
 type proxyLease struct {
 	previous proxyRegistry
-	server   string
+	applied proxyRegistry
 }
 
 func proxySnapshot(key registry.Key) (proxyRegistry, error) {
@@ -39,7 +41,11 @@ func proxySnapshot(key registry.Key) (proxyRegistry, error) {
 	if serverErr != nil && !errors.Is(serverErr, registry.ErrNotExist) {
 		return proxyRegistry{}, serverErr
 	}
-	return proxyRegistry{value, server, enableErr == nil, serverErr == nil}, nil
+	override, _, overrideErr := key.GetStringValue("ProxyOverride")
+	if overrideErr != nil && !errors.Is(overrideErr, registry.ErrNotExist) {
+		return proxyRegistry{}, overrideErr
+	}
+	return proxyRegistry{value, server, enableErr == nil, serverErr == nil, override, overrideErr == nil}, nil
 }
 
 func restoreProxy(key registry.Key, snapshot proxyRegistry) error {
@@ -57,6 +63,9 @@ func restoreProxy(key registry.Key, snapshot proxyRegistry) error {
 		write("ProxyEnable", snapshot.hasEnabled, func() error {
 			return key.SetDWordValue("ProxyEnable", uint32(snapshot.enabled))
 		}),
+		write("ProxyOverride", snapshot.hasOverride, func() error {
+			return key.SetStringValue("ProxyOverride", snapshot.override)
+		}),
 		write("ProxyServer", snapshot.hasServer, func() error {
 			return key.SetStringValue("ProxyServer", snapshot.server)
 		}),
@@ -68,7 +77,7 @@ func notifyProxyChange() {
 	internetSetOption.Call(0, 37, 0, 0)
 }
 
-func proxyEndpoint(path string) (string, error) {
+func proxyEndpoint(path, kind string) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return "", err
@@ -84,17 +93,28 @@ func proxyEndpoint(path string) (string, error) {
 	var ports struct {
 		Mixed int `yaml:"mixed-port"`
 		HTTP  int `yaml:"port"`
+		SOCKS int `yaml:"socks-port"`
 		Bind  string `yaml:"bind-address"`
 	}
 	if err := yaml.Unmarshal(data, &ports); err != nil {
 		return "", errors.New("无法读取代理端口")
 	}
 	port := ports.Mixed
-	if port == 0 {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "":
+		if port == 0 {
+			port = ports.HTTP
+		}
+	case "mixed":
+	case "http":
 		port = ports.HTTP
+	case "socks":
+		port = ports.SOCKS
+	default:
+		return "", errors.New("请选择 http、socks 或 mixed")
 	}
 	if port < 1 || port > 65535 {
-		return "", errors.New("请配置有效的 mixed-port 或 port")
+		return "", errors.New("所选代理端口未启用")
 	}
 	host := "127.0.0.1"
 	switch strings.TrimSpace(ports.Bind) {
@@ -107,7 +127,7 @@ func proxyEndpoint(path string) (string, error) {
 	return net.JoinHostPort(host, strconv.Itoa(port)), nil
 }
 
-func (p *coreProcess) enableSystemProxy() error {
+func (p *coreProcess) enableSystemProxy(kind, bypass string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.cmd == nil {
@@ -116,7 +136,7 @@ func (p *coreProcess) enableSystemProxy() error {
 	if p.proxy != nil {
 		return nil
 	}
-	server, err := proxyEndpoint(p.profile)
+	server, err := proxyEndpoint(p.profile, kind)
 	if err != nil {
 		return err
 	}
@@ -134,15 +154,21 @@ func (p *coreProcess) enableSystemProxy() error {
 	if err != nil {
 		return err
 	}
-	if err := key.SetStringValue("ProxyServer", server); err != nil {
-		return err
+	if strings.EqualFold(strings.TrimSpace(kind), "socks") {
+		server = "socks=" + server
 	}
-	if err := key.SetDWordValue("ProxyEnable", 1); err != nil {
+	applied := old
+	applied.enabled, applied.hasEnabled = 1, true
+	applied.server, applied.hasServer = server, true
+	if bypass = strings.TrimSpace(bypass); bypass != "" {
+		applied.override, applied.hasOverride = bypass, true
+	}
+	if err := restoreProxy(key, applied); err != nil {
 		restoreErr := restoreProxy(key, old)
 		notifyProxyChange()
 		return errors.Join(err, restoreErr)
 	}
-	p.proxy = &proxyLease{previous: old, server: server}
+	p.proxy = &proxyLease{previous: old, applied: applied}
 	notifyProxyChange()
 	return nil
 }
@@ -166,7 +192,7 @@ func (p *coreProcess) releaseProxyLocked() error {
 	if err != nil {
 		return err
 	}
-	if current.hasEnabled && current.enabled == 1 && current.hasServer && current.server == p.proxy.server {
+	if current == p.proxy.applied {
 		if err := restoreProxy(key, p.proxy.previous); err != nil {
 			return err
 		}
