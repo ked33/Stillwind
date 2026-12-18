@@ -586,6 +586,7 @@ func main() {
 		groupType := core.NewSignal(cx, "select")
 		groupMembers := core.NewSignal(cx, "")
 		groupInterval := core.NewSignal(cx, "300")
+		subscriptionRequest := core.NewSignal(cx, "")
 		page := core.Stack{
 			Style: core.Style{FlexGrow: 1, Padding: core.All(24), Gap: 10, Background: palette.Background},
 			Children: []core.Node{
@@ -602,10 +603,34 @@ func main() {
 				},
 				input("可选 onSubscribe JavaScript 文件路径", subscribeScript),
 				input("可选配置名称", profileName),
+				input("订阅请求 JSON（UserAgent、Method、Timeout、Direct、Headers、Body）", subscriptionRequest),
+				action("保存请求参数并更新选中订阅", func() {
+					options, err := parseSubscriptionOptions(subscriptionRequest.Get())
+					if err != nil {
+						status.Set(err.Error())
+						return
+					}
+					changeLibrary(func(ctx context.Context, library *profileLibrary) error {
+						entry, err := library.selectedSubscription()
+						if err != nil {
+							return err
+						}
+						entry.Options = options
+						return library.refresh(ctx)
+					}, "已保存请求参数并下载订阅")
+				}),
 				action("导入配置", func() {
 					sourceText, hook, subscriptionHook, name := source.Get(), script.Get(), subscribeScript.Get(), profileName.Get()
+					requestText := subscriptionRequest.Get()
 					changeLibrary(func(ctx context.Context, library *profileLibrary) error {
-						return library.add(ctx, sourceText, hook, subscriptionHook, name)
+						if !isSubscriptionSource(sourceText) {
+							return library.add(ctx, sourceText, hook, subscriptionHook, name)
+						}
+						options, err := parseSubscriptionOptions(requestText)
+						if err != nil {
+							return err
+						}
+						return library.addWithOptions(ctx, sourceText, hook, subscriptionHook, name, options)
 					}, "已导入并选中配置")
 				}),
 				action("从剪贴板导入 YAML", func() {
@@ -690,6 +715,9 @@ func main() {
 						}
 						if !isSubscriptionSource(link) {
 							return errors.New("请输入有效的 HTTP(S) 订阅 URL")
+						}
+						if entry.Source != link {
+							entry.Options = subscriptionOptions{}
 						}
 						entry.Source = link
 						return library.refresh(ctx)

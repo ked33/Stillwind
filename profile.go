@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +22,119 @@ const maxProfileBytes = 8 << 20
 var profileClient = &http.Client{Timeout: 30 * time.Second}
 
 func importProfile(ctx context.Context, source, script, subscribeScript string) (string, error) {
+	return fetchProfile(ctx, source, script, subscribeScript, subscriptionOptions{}, nil)
+}
+
+type subscriptionOptions struct {
+	UserAgent string
+	Method string
+	Timeout int
+	Direct bool
+	Headers map[string]string
+	Body string
+}
+
+func parseSubscriptionOptions(value string) (subscriptionOptions, error) {
+	var options subscriptionOptions
+	if strings.TrimSpace(value) == "" {
+		return options, nil
+	}
+	raw := strings.TrimSpace(value)
+	if raw[0] != '{' || !json.Valid([]byte(raw)) {
+		return subscriptionOptions{}, errors.New("订阅请求参数必须为 JSON 对象")
+	}
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&options); err != nil {
+		return subscriptionOptions{}, errors.New("订阅请求参数包含未知字段或字段类型错误")
+	}
+	return options, nil
+}
+
+type subscriptionStats struct {
+	Upload, Download, Total uint64
+	Expire, Updated int64
+	Nodes int
+}
+
+func parseUsage(header string) subscriptionStats {
+	var stats subscriptionStats
+	for _, part := range strings.Split(header, ";") {
+		key, value, ok := strings.Cut(strings.TrimSpace(part), "=")
+		n, err := strconv.ParseUint(strings.TrimSpace(value), 10, 63)
+		if !ok || err != nil {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(key)) {
+		case "upload":
+			stats.Upload = n
+		case "download":
+			stats.Download = n
+		case "total":
+			stats.Total = n
+		case "expire":
+			stats.Expire = int64(n)
+		}
+	}
+	return stats
+}
+
+var directSubscriptions = &http.Transport{MaxIdleConns: 2, IdleConnTimeout: 30*time.Second, TLSHandshakeTimeout: 10*time.Second}
+
+func (options subscriptionOptions) download(ctx context.Context, source string) (*http.Response, error) {
+	method := strings.ToUpper(strings.TrimSpace(options.Method))
+	if method == "" {
+		method = http.MethodGet
+	}
+	if method != http.MethodGet && method != http.MethodPost {
+		return nil, errors.New("订阅仅支持 GET / POST")
+	}
+	if method == http.MethodGet && options.Body != "" {
+		return nil, errors.New("请求正文仅适用于 POST")
+	}
+	if options.Timeout < 0 || options.Timeout > 45 {
+		return nil, errors.New("订阅超时应为 1–45 秒，0 使用默认值")
+	}
+	req, err := http.NewRequestWithContext(ctx, method, source, strings.NewReader(options.Body))
+	if err != nil {
+		return nil, errors.New("订阅 URL 无效")
+	}
+	for name, value := range options.Headers {
+		if strings.ContainsAny(name+value, "\r\n") || strings.TrimSpace(name) == "" {
+			return nil, errors.New("订阅请求头格式无效")
+		}
+		req.Header.Set(name, value)
+	}
+	if options.UserAgent != "" {
+		req.Header.Set("User-Agent", options.UserAgent)
+	}
+	client := *profileClient
+	if options.Timeout != 0 {
+		client.Timeout = time.Duration(options.Timeout)*time.Second
+	}
+	if options.Direct {
+		client.Transport = directSubscriptions
+	}
+	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("重定向次数过多")
+		}
+		if next.URL.Scheme != via[0].URL.Scheme || !strings.EqualFold(next.URL.Host, via[0].URL.Host) {
+			if len(options.Headers) != 0 || options.Body != "" || via[0].URL.Scheme == "https" && next.URL.Scheme != "https" {
+				return http.ErrUseLastResponse
+			}
+		}
+		return nil
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, errors.New("订阅下载失败，请检查地址、请求参数和超时设置")
+	}
+	return resp, nil
+}
+
+func fetchProfile(ctx context.Context, source, script, subscribeScript string, options subscriptionOptions, stats *subscriptionStats) (string, error) {
+	var usage subscriptionStats
 	source = strings.TrimSpace(source)
 	if source == "" {
 		return "", errors.New("请输入配置文件路径或订阅 URL")
@@ -30,14 +145,11 @@ func importProfile(ctx context.Context, source, script, subscribeScript string) 
 	subscribeScript = strings.TrimSpace(subscribeScript)
 	remote := err == nil && (link.Scheme == "https" || link.Scheme == "http")
 	if remote {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
+		resp, err := options.download(ctx, source)
 		if err != nil {
-			return "", errors.New("订阅 URL 无效")
+			return "", err
 		}
-		resp, err := profileClient.Do(req)
-		if err != nil {
-			return "", errors.New("订阅下载失败")
-		}
+		usage = parseUsage(resp.Header.Get("Subscription-Userinfo"))
 		if resp.StatusCode != http.StatusOK {
 			resp.Body.Close()
 			return "", fmt.Errorf("订阅服务器返回 HTTP %d", resp.StatusCode)
@@ -104,7 +216,17 @@ func importProfile(ctx context.Context, source, script, subscribeScript string) 
 		}
 		dir = filepath.Join(base, "profiles")
 	}
-	return writeProfile(dir, data)
+	path, err = writeProfile(dir, data)
+	if err == nil && stats != nil {
+		usage.Updated = time.Now().Unix()
+		if doc, parseErr := parseProfileYAML(data); parseErr == nil {
+			if nodes := yamlField(doc.Content[0], "proxies"); nodes != nil && nodes.Kind == yaml.SequenceNode {
+				usage.Nodes = len(nodes.Content)
+			}
+		}
+		*stats = usage
+	}
+	return path, err
 }
 
 func parseProfileYAML(data []byte) (*yaml.Node, error) {

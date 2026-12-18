@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 var libraryMu sync.Mutex
@@ -23,6 +24,8 @@ type savedProfile struct {
 	Script string
 	SubscribeScript string
 	SubscriptionPaused bool
+	Options subscriptionOptions
+	Stats subscriptionStats
 }
 
 type profileLibrary struct {
@@ -105,6 +108,16 @@ func (library profileLibrary) summary() string {
 			} else {
 				text.WriteString(" [订阅]")
 			}
+			stats := profile.Stats
+			if stats.Updated > 0 {
+				fmt.Fprintf(&text, " · %d 节点 · %s", stats.Nodes, time.Unix(stats.Updated, 0).Format(time.DateTime))
+				if stats.Total != 0 || stats.Upload != 0 || stats.Download != 0 {
+					fmt.Fprintf(&text, " · ↑%d ↓%d / %d MiB", stats.Upload>>20, stats.Download>>20, stats.Total>>20)
+				}
+				if stats.Expire > 0 {
+					fmt.Fprintf(&text, " · 到期 %s", time.Unix(stats.Expire, 0).Format(time.DateOnly))
+				}
+			}
 		}
 		text.WriteByte('\n')
 	}
@@ -121,7 +134,15 @@ func (library *profileLibrary) selectNumber(number string) error {
 }
 
 func (library *profileLibrary) add(ctx context.Context, source, script, subscribeScript, name string) error {
-	path, err := importProfile(ctx, source, script, subscribeScript)
+	return library.addWithOptions(ctx, source, script, subscribeScript, name, subscriptionOptions{})
+}
+
+func (library *profileLibrary) addWithOptions(ctx context.Context, source, script, subscribeScript, name string, options subscriptionOptions) error {
+	var stats subscriptionStats
+	if !isSubscriptionSource(source) {
+		options = subscriptionOptions{}
+	}
+	path, err := fetchProfile(ctx, source, script, subscribeScript, options, &stats)
 	if err != nil {
 		return err
 	}
@@ -130,7 +151,7 @@ func (library *profileLibrary) add(ctx context.Context, source, script, subscrib
 		name = filepath.Base(path)
 	}
 	library.Profiles = append(library.Profiles, savedProfile{
-		Name: name, Path: path, Source: source, Script: script, SubscribeScript: subscribeScript,
+		Name: name, Path: path, Source: source, Options: options, Stats: stats, Script: script, SubscribeScript: subscribeScript,
 	})
 	library.Selected = len(library.Profiles) - 1
 	return nil
@@ -145,7 +166,7 @@ func (library *profileLibrary) refresh(ctx context.Context) error {
 	if err != nil || (link.Scheme != "http" && link.Scheme != "https") {
 		return errors.New("当前配置来自本地文件，无需下载更新")
 	}
-	path, err := importProfile(ctx, profile.Source, profile.Script, profile.SubscribeScript)
+	path, err := fetchProfile(ctx, profile.Source, profile.Script, profile.SubscribeScript, profile.Options, &profile.Stats)
 	if err != nil {
 		return err
 	}
@@ -249,7 +270,7 @@ func refreshSubscriptions(ctx context.Context) (string, error) {
 		if entry.SubscriptionPaused || err != nil || (link.Scheme != "http" && link.Scheme != "https") {
 			continue
 		}
-		path, err := importProfile(ctx, entry.Source, entry.Script, entry.SubscribeScript)
+		path, err := fetchProfile(ctx, entry.Source, entry.Script, entry.SubscribeScript, entry.Options, &entry.Stats)
 		if err != nil {
 			failed++
 			continue
