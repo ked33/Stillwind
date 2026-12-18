@@ -216,11 +216,8 @@ func addRuleProvider(data []byte, set ruleSet, policy string) ([]byte, error) {
 	if policy == "" || strings.ContainsAny(policy, ",\r\n") {
 		return nil, errors.New("请输入有效的目标策略组或内建出站")
 	}
-	if err := validateProfileYAML(data); err != nil {
-		return nil, err
-	}
-	var document yaml.Node
-	if err := yaml.Unmarshal(data, &document); err != nil {
+	document, err := parseProfileYAML(data)
+	if err != nil {
 		return nil, err
 	}
 	root := document.Content[0]
@@ -285,7 +282,7 @@ func addRuleProvider(data []byte, set ruleSet, policy string) ([]byte, error) {
 	rules.Content = append(rules.Content, nil)
 	copy(rules.Content[index+1:], rules.Content[index:])
 	rules.Content[index] = line
-	return yaml.Marshal(&document)
+	return yaml.Marshal(document)
 }
 
 func (library *profileLibrary) addRuleSetCopy(set ruleSet, policy string) error {

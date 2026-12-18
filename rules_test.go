@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -33,5 +36,34 @@ func TestAddRuleProviderPreservesRuleOrder(t *testing.T) {
 	}
 	if _, err := addRuleProvider(generated, set, "DIRECT"); err == nil {
 		t.Fatal("accepted a duplicate provider")
+	}
+}
+
+func TestLocalRulesEmbedCachedPayload(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("APPDATA", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	path := filepath.Join(dir, "local.yaml")
+	if err := os.WriteFile(path, []byte("payload:\n- example.com\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	set, err := newRuleSet("local", path, "domain", "yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := set.download(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	generated, err := addRuleProvider([]byte("mode: rule"), set, "REJECT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fragment := range []string{"type: inline", "example.com", "RULE-SET,local,REJECT"} {
+		if !strings.Contains(string(generated), fragment) {
+			t.Errorf("missing %q in %s", fragment, generated)
+		}
 	}
 }
