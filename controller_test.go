@@ -47,3 +47,33 @@ func TestControllerDiagnostics(t *testing.T) {
 		t.Fatal("accepted an invalid connection ID")
 	}
 }
+
+func TestControllerDisconnectsOnlyMatchingGroup(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/connections":
+			fmt.Fprint(w, `{"connections":[{"id":"affected","chains":["Node","Group/A"]},{"id":"unrelated","chains":["Other"]}]}`)
+		case r.Method == http.MethodDelete && r.URL.Path == "/connections/affected":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodDelete && r.URL.Path == "/connections":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodDelete && r.URL.EscapedPath() == "/proxies/Group%2FA":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+	api := controller{address: server.URL}
+	ctx := context.Background()
+	if err := api.closeGroupConnections(ctx, "Group/A"); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.resetProxySelection(ctx, "Group/A"); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.closeAllConnections(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
