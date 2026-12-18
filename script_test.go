@@ -105,3 +105,34 @@ func TestTaskScript(t *testing.T) {
 		}
 	}
 }
+
+func TestSubscriptionRequestAndUsage(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("APPDATA", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.UserAgent() != "Stillwind-Test" || r.Header.Get("X-Fixture") != "enabled" {
+			t.Errorf("unexpected subscription request: %s", r.Method)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Subscription-Userinfo", "upload=100; download=200; total=1500; expire=2000000000")
+		_, _ = w.Write([]byte("proxies:\n  - {name: test, type: direct}\n"))
+	}))
+	defer server.Close()
+
+	options, err := parseSubscriptionOptions(`{"Method":"POST","UserAgent":"Stillwind-Test","Headers":{"X-Fixture":"enabled"},"Timeout":5,"Direct":true}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stats subscriptionStats
+	if _, err := fetchProfile(context.Background(), server.URL, "", "", options, &stats); err != nil {
+		t.Fatal(err)
+	}
+	if stats.Nodes != 1 || stats.Updated == 0 || stats.Upload != 100 || stats.Download != 200 || stats.Total != 1500 || stats.Expire != 2000000000 {
+		t.Fatalf("unexpected subscription statistics: %+v", stats)
+	}
+	if _, err := parseSubscriptionOptions(`{"Timeot":5}`); err == nil {
+		t.Fatal("unknown option accepted")
+	}
+}
