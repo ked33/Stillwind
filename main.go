@@ -40,6 +40,7 @@ func main() {
 		httpPort := core.NewSignal(cx, "")
 		socksPort := core.NewSignal(cx, "")
 		mixedPort := core.NewSignal(cx, "")
+		autoSystemProxy := core.NewSignal(cx, false)
 		systemProxyKind := core.NewSignal(cx, "")
 		systemProxyBypass := core.NewSignal(cx, "")
 		allowLAN := core.NewSignal(cx, "")
@@ -220,6 +221,17 @@ func main() {
 			groups.Set("")
 			status.Set(message)
 		}
+		startWindowsCore := func(ctx context.Context, path string, forceTUN, autoProxy bool, kind, bypass string, onExit func(string)) (string, error) {
+			message, err := kernel.start(ctx, path, forceTUN, onExit)
+			if err == nil && autoProxy {
+				if proxyErr := kernel.enableSystemProxy(kind, bypass); proxyErr != nil {
+					message += " · 系统代理启用失败：" + proxyErr.Error()
+				} else {
+					message += " · 系统代理已启用"
+				}
+			}
+			return message, err
+		}
 		startKernel := func(forceTUN bool) {
 			path := profile.Get()
 			exit := new(atomic.Pointer[string])
@@ -243,8 +255,9 @@ func main() {
 				status.Set(message)
 			}
 			if runtime.GOOS != "android" {
+				autoProxy, kind, bypass := autoSystemProxy.Get(), systemProxyKind.Get(), systemProxyBypass.Get()
 				run(func(ctx context.Context) (string, error) {
-					return kernel.start(ctx, path, forceTUN, onExit)
+					return startWindowsCore(ctx, path, forceTUN, autoProxy, kind, bypass, onExit)
 				}, activate)
 				return
 			}
@@ -805,6 +818,10 @@ func main() {
 						return "Mihomo 配置校验通过", kernel.validateProfile(ctx, path)
 					}, status.Set)
 				}),
+				base.Checkbox{
+					Label: "启动核心时启用 Windows 系统代理",
+					Checked: autoSystemProxy.Get, OnChange: autoSystemProxy.Set,
+				},
 				input("系统代理端口（http / socks / mixed，留空自动）", systemProxyKind),
 				input("系统代理绕过地址（分号分隔，留空沿用系统设置）", systemProxyBypass),
 				action("启用 Windows 系统代理", func() {
