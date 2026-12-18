@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -115,5 +116,34 @@ func (library *profileLibrary) add(ctx context.Context, source, script, name str
 		Name: name, Path: path, Source: source, Script: script,
 	})
 	library.Selected = len(library.Profiles) - 1
+	return nil
+}
+
+func (library *profileLibrary) refresh(ctx context.Context) error {
+	if len(library.Profiles) == 0 {
+		return errors.New("请先选中订阅配置")
+	}
+	profile := &library.Profiles[library.Selected]
+	link, err := url.Parse(strings.TrimSpace(profile.Source))
+	if err != nil || (link.Scheme != "http" && link.Scheme != "https") {
+		return errors.New("当前配置来自本地文件，无需下载更新")
+	}
+	path, err := importProfile(ctx, profile.Source, profile.Script)
+	if err != nil {
+		return err
+	}
+	profile.Path = path
+	return nil
+}
+
+func (library *profileLibrary) forgetCurrent() error {
+	if len(library.Profiles) == 0 {
+		return errors.New("请先选中配置")
+	}
+	index := library.Selected
+	copy(library.Profiles[index:], library.Profiles[index+1:])
+	library.Profiles[len(library.Profiles)-1] = savedProfile{}
+	library.Profiles = library.Profiles[:len(library.Profiles)-1]
+	library.Selected = max(0, min(index, len(library.Profiles)-1))
 	return nil
 }

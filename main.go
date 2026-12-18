@@ -129,6 +129,16 @@ func main() {
 						return library.selectNumber(number)
 					}, "已选中配置，下次启动时生效")
 				}),
+				action("更新选中的订阅", func() {
+					changeLibrary(func(ctx context.Context, library *profileLibrary) error {
+						return library.refresh(ctx)
+					}, "已下载订阅，下次启动时生效")
+				}),
+				action("从列表移除选中的配置", func() {
+					changeLibrary(func(_ context.Context, library *profileLibrary) error {
+						return library.forgetCurrent()
+					}, "已从列表移除")
+				}),
 				action("启动核心", func() {
 					path := profile.Get()
 					run(func(ctx context.Context) (string, error) {
