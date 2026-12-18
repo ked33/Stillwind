@@ -27,6 +27,7 @@ type scheduledTask struct {
 }
 
 type taskScheduler struct {
+	afterRuleSetsRefresh     func()
 	afterSubscriptionRefresh func()
 	mu sync.Mutex
 	running sync.Mutex
@@ -236,7 +237,7 @@ func (scheduler *taskScheduler) runTask(ctx context.Context, task scheduledTask)
 	} else if task.RefreshRuleSets {
 		batch, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
-		message, err = refreshRuleSets(batch)
+		message, err = refreshRuleSets(batch, scheduler.afterRuleSetsRefresh)
 	} else if task.PluginFile != "" {
 		message, err = runScheduledPlugin(ctx, task.PluginFile)
 	} else {

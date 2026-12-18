@@ -79,7 +79,8 @@ func main() {
 		pluginNumber := core.NewSignal(cx, "")
 		pluginHooks := core.NewSignal(cx, "")
 		pluginList := core.NewSignal(cx, "")
-		var busy, refreshPending bool
+		var busy, refreshPending, rulesPending bool
+		var applyRules func()
 		var showBackgroundRefresh func()
 		var kernel coreProcess
 		cx.OnQuit(func(context.Context) {
@@ -102,6 +103,8 @@ func main() {
 					defer func() {
 						if !busy && refreshPending {
 							showBackgroundRefresh()
+						} else if !busy && rulesPending {
+							applyRules()
 						}
 					}()
 					if err != nil {
@@ -140,6 +143,13 @@ func main() {
 				showProfileLibrary(library, message, true)
 			})
 		}
+		applyRules = func() {
+			rulesPending = busy
+			if !busy && runtime.GOOS == "windows" && restartOnProfileChange.Get() && activeExit != nil && profile.Get() != "" {
+				restartWindowsCore()
+			}
+		}
+		scheduler.afterRuleSetsRefresh = func() { cx.Post(applyRules) }
 		scheduler.afterSubscriptionRefresh = func() { cx.Post(showBackgroundRefresh) }
 		changeLibrary := func(change func(context.Context, *profileLibrary) error, message string) {
 			var library profileLibrary
@@ -800,11 +810,17 @@ func main() {
 						if err != nil {
 							return "", err
 						}
-						return "规则集已更新", set.download(ctx)
+						if err := set.download(ctx); err != nil {
+							return "", err
+						}
+						scheduler.afterRuleSetsRefresh()
+						return "规则集已更新", nil
 					}, status.Set)
 				}),
 				action("更新全部启用的规则集", func() {
-					run(refreshRuleSets, status.Set)
+					run(func(ctx context.Context) (string, error) {
+						return refreshRuleSets(ctx, scheduler.afterRuleSetsRefresh)
+					}, status.Set)
 				}),
 				action("下移指定规则集", func() { changeRule("down") }),
 				action("切换指定规则集的启用状态", func() { changeRule("toggle") }),
@@ -931,7 +947,7 @@ func main() {
 					Checked: autoStartTUN.Get, OnChange: autoStartTUN.Set,
 				},
 				base.Checkbox{
-					Label: "选中配置变更后重启运行中的 Windows 核心",
+					Label: "选中配置变更或规则集更新后重启运行中的 Windows 核心",
 					Checked: restartOnProfileChange.Get, OnChange: restartOnProfileChange.Set,
 				},
 				action("保存 Windows 连接启动设置", func() {

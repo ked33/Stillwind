@@ -208,7 +208,7 @@ func saveRuleSet(ctx context.Context, replacement ruleSet, editing bool) (string
 	})
 }
 
-func refreshRuleSets(ctx context.Context) (string, error) {
+func refreshRuleSets(ctx context.Context, onUpdated func()) (string, error) {
 	sets, err := readRuleSets()
 	if err != nil {
 		return "", err
@@ -230,6 +230,9 @@ func refreshRuleSets(ctx context.Context) (string, error) {
 	summary := fmt.Sprintf("规则集更新成功 %d 个，失败 %d 个", updated, failed)
 	if ctx.Err() != nil {
 		summary += " · 已停止剩余更新"
+	}
+	if updated > 0 && onUpdated != nil {
+		onUpdated()
 	}
 	return summary, nil
 }
