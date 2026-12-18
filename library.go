@@ -284,3 +284,30 @@ func (library *profileLibrary) duplicateCurrent(name string) error {
 	library.Selected = len(library.Profiles) - 1
 	return nil
 }
+
+func (library *profileLibrary) replaceCurrentYAML(expectedPath, text string) error {
+	if expectedPath == "" {
+		return errors.New("请先选中配置")
+	}
+	if library.current() != expectedPath {
+		return errors.New("配置已改变，请刷新列表后重试")
+	}
+	if len(text) > maxProfileBytes {
+		return errors.New("配置超过 8 MiB")
+	}
+	data := []byte(text)
+	if err := validateProfileYAML(data); err != nil {
+		return err
+	}
+	path, err := writeProfile(filepath.Dir(expectedPath), data)
+	if err != nil {
+		return err
+	}
+	profile := &library.Profiles[library.Selected]
+	profile.Path = path
+	if err := library.save(); err != nil {
+		profile.Path = expectedPath
+		return errors.Join(err, os.Remove(path))
+	}
+	return nil
+}

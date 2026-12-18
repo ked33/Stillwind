@@ -338,6 +338,39 @@ func main() {
 						return "已导出 YAML", exportProfile(path, destination)
 					}, status.Set)
 				}),
+				action("复制选中配置的 YAML 到剪贴板", func() {
+					path := profile.Get()
+					run(func(context.Context) (string, error) {
+						if path == "" {
+							return "", errors.New("请先选中配置")
+						}
+						data, err := readProfileBytes(path)
+						return string(data), err
+					}, func(text string) {
+						cx.SetClipboard(text)
+						status.Set("已复制选中配置的 YAML")
+					})
+				}),
+				action("用剪贴板 YAML 更新选中的配置", func() {
+					path := profile.Get()
+					cx.ReadClipboard(func(text string) {
+						var library profileLibrary
+						run(func(context.Context) (string, error) {
+							libraryMu.Lock()
+							defer libraryMu.Unlock()
+							var err error
+							library, err = readLibrary()
+							if err != nil {
+								return "", err
+							}
+							return "已保存 YAML，下次启动时生效", library.replaceCurrentYAML(path, text)
+						}, func(message string) {
+							profile.Set(library.current())
+							profileList.Set(library.summary())
+							status.Set(message)
+						})
+					})
+				}),
 				action("启动核心", func() { startKernel(false) }),
 				action("停止核心", func() {
 					run(func(context.Context) (string, error) {
