@@ -43,6 +43,9 @@ func main() {
 		autoSystemProxy := core.NewSignal(cx, false)
 		systemProxyKind := core.NewSignal(cx, "")
 		systemProxyBypass := core.NewSignal(cx, "")
+		outboundInterface := core.NewSignal(cx, "")
+		tunDevice := core.NewSignal(cx, "")
+		tunStack := core.NewSignal(cx, "")
 		allowLAN := core.NewSignal(cx, "")
 		mode := core.NewSignal(cx, "")
 		closeOnChange := core.NewSignal(cx, false)
@@ -486,6 +489,13 @@ func main() {
 						return "运行时设置已提交", api.patchPorts(ctx, httpValue, socksValue, mixedValue, lan)
 					}, status.Set)
 				}),
+				input("运行时出站接口（auto 自动选择）", outboundInterface),
+				action("应用运行时出站接口", func() {
+					outbound := outboundInterface.Get()
+					control(func(ctx context.Context, api controller) (string, error) {
+						return "已提交出站接口设置", api.patchNetwork(ctx, outbound, "", "")
+					}, status.Set)
+				}),
 				action("查看运行中的 Mihomo 版本", func() {
 					control(func(ctx context.Context, api controller) (string, error) {
 						version, err := api.version(ctx)
@@ -810,6 +820,14 @@ func main() {
 						clearActiveCore(message)
 						startKernel(forceTUN)
 					})
+				}),
+				input("运行时 Windows TUN 网卡名称", tunDevice),
+				input("运行时 Windows TUN 堆栈（system / gvisor / mixed）", tunStack),
+				action("应用运行时 Windows TUN 设置", func() {
+					device, stack := tunDevice.Get(), tunStack.Get()
+					control(func(ctx context.Context, api controller) (string, error) {
+						return "已提交 Windows TUN 设置", api.patchNetwork(ctx, "", device, stack)
+					}, status.Set)
 				}),
 				action("以 Windows TUN 模式启动", func() { startKernel(true) }),
 				action("用 Mihomo 校验选中的配置", func() {

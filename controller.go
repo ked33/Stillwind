@@ -155,6 +155,52 @@ func (c controller) patchPorts(ctx context.Context, httpPort, socksPort, mixedPo
 	return c.request(ctx, http.MethodPatch, "/configs", string(body), nil)
 }
 
+func (c controller) patchNetwork(ctx context.Context, outbound, device, stack string) error {
+	outbound, device, stack = strings.TrimSpace(outbound), strings.TrimSpace(device), strings.ToLower(strings.TrimSpace(stack))
+	settings := make(map[string]any, 2)
+	if outbound != "" {
+		if outbound == "auto" {
+			outbound = ""
+		}
+		settings["interface-name"] = outbound
+	}
+	if device != "" || stack != "" {
+		switch stack {
+		case "", "system", "gvisor", "mixed":
+		default:
+			return errors.New("TUN 堆栈请输入 system、gvisor 或 mixed")
+		}
+		var current struct {
+			TUN *struct {
+				Enable bool `json:"enable"`
+				Device string `json:"device"`
+				Stack string `json:"stack"`
+			} `json:"tun"`
+		}
+		if err := c.request(ctx, http.MethodGet, "/configs", "", &current); err != nil {
+			return err
+		}
+		if current.TUN == nil {
+			return errors.New("Mihomo 未返回当前 TUN 设置")
+		}
+		if device != "" {
+			current.TUN.Device = device
+		}
+		if stack != "" {
+			current.TUN.Stack = stack
+		}
+		settings["tun"] = current.TUN
+	}
+	if len(settings) == 0 {
+		return errors.New("请至少填写一项运行时网络设置")
+	}
+	body, err := json.Marshal(settings)
+	if err != nil {
+		return err
+	}
+	return c.request(ctx, http.MethodPatch, "/configs", string(body), nil)
+}
+
 func (c controller) setMode(ctx context.Context, mode string) error {
 	switch mode {
 	case "rule", "global", "direct":
