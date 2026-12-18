@@ -160,3 +160,121 @@ func updateRuleSets(change func([]ruleSet) ([]ruleSet, error)) (string, error) {
 	}
 	return strings.TrimSpace(summary.String()), nil
 }
+
+func findRuleSet(name string) (ruleSet, error) {
+	sets, err := readRuleSets()
+	if err != nil {
+		return ruleSet{}, err
+	}
+	for _, set := range sets {
+		if set.Name == strings.TrimSpace(name) {
+			return set, nil
+		}
+	}
+	return ruleSet{}, errors.New("找不到指定名称的规则集")
+}
+
+func yamlField(mapping *yaml.Node, name string) *yaml.Node {
+	for i := 0; i < len(mapping.Content); i += 2 {
+		if mapping.Content[i].Value == name {
+			return mapping.Content[i+1]
+		}
+	}
+	return nil
+}
+
+func appendYAMLField(mapping *yaml.Node, key string, value *yaml.Node) {
+	mapping.Content = append(mapping.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, value)
+}
+
+func addRuleProvider(data []byte, set ruleSet, policy string) ([]byte, error) {
+	policy = strings.TrimSpace(policy)
+	if policy == "" || strings.ContainsAny(policy, ",\r\n") {
+		return nil, errors.New("请输入有效的目标策略组或内建出站")
+	}
+	if err := validateProfileYAML(data); err != nil {
+		return nil, err
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		return nil, err
+	}
+	root := document.Content[0]
+	providers := yamlField(root, "rule-providers")
+	if providers == nil {
+		providers = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		appendYAMLField(root, "rule-providers", providers)
+	}
+	if providers.Kind != yaml.MappingNode {
+		return nil, errors.New("rule-providers 必须是 YAML 映射")
+	}
+	if yamlField(providers, set.Name) != nil {
+		return nil, errors.New("配置已包含同名 rule provider")
+	}
+	var provider yaml.Node
+	if err := provider.Encode(struct {
+		Type     string `yaml:"type"`
+		Behavior string `yaml:"behavior"`
+		Format   string `yaml:"format"`
+		URL      string `yaml:"url"`
+		Path     string `yaml:"path"`
+		Interval int    `yaml:"interval"`
+	}{
+		Type: "http", Behavior: set.Behavior, Format: set.Format, URL: set.Source,
+		Path: "./rules/stillwind-" + set.cacheName(), Interval: 86400,
+	}); err != nil {
+		return nil, err
+	}
+	appendYAMLField(providers, set.Name, &provider)
+	rules := yamlField(root, "rules")
+	if rules == nil {
+		rules = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+		appendYAMLField(root, "rules", rules)
+	}
+	if rules.Kind != yaml.SequenceNode {
+		return nil, errors.New("rules 必须是 YAML 列表")
+	}
+	index := len(rules.Content)
+	for i, rule := range rules.Content {
+		kind, _, _ := strings.Cut(rule.Value, ",")
+		if strings.EqualFold(strings.TrimSpace(kind), "MATCH") {
+			index = i
+			break
+		}
+	}
+	line := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "RULE-SET," + set.Name + "," + policy}
+	rules.Content = append(rules.Content, nil)
+	copy(rules.Content[index+1:], rules.Content[index:])
+	rules.Content[index] = line
+	return yaml.Marshal(&document)
+}
+
+func (library *profileLibrary) addRuleSetCopy(set ruleSet, policy string) error {
+	path := library.current()
+	if path == "" {
+		return errors.New("请先选中配置")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	data, readErr := io.ReadAll(io.LimitReader(file, maxProfileBytes+1))
+	if err := errors.Join(readErr, file.Close()); err != nil {
+		return err
+	}
+	generated, err := addRuleProvider(data, set, policy)
+	if err != nil {
+		return err
+	}
+	if len(generated) > maxProfileBytes {
+		return errors.New("生成配置超过 8 MiB")
+	}
+	copyPath, err := writeProfile(filepath.Dir(path), generated)
+	if err != nil {
+		return err
+	}
+	name := library.Profiles[library.Selected].Name + " + " + set.Name
+	library.Profiles = append(library.Profiles, savedProfile{Name: name, Path: copyPath})
+	library.Selected = len(library.Profiles) - 1
+	return nil
+}

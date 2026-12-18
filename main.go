@@ -43,6 +43,7 @@ func main() {
 		ruleBehavior := core.NewSignal(cx, "domain")
 		ruleFormat := core.NewSignal(cx, "yaml")
 		ruleList := core.NewSignal(cx, "")
+		rulePolicy := core.NewSignal(cx, "DIRECT")
 		var busy bool
 		var kernel coreProcess
 		cx.OnQuit(func(context.Context) {
@@ -381,6 +382,27 @@ func main() {
 					run(func(context.Context) (string, error) {
 						return updateRuleSets(nil)
 					}, ruleList.Set)
+				}),
+				action("按名称更新规则集", func() {
+					name := ruleName.Get()
+					run(func(ctx context.Context) (string, error) {
+						set, err := findRuleSet(name)
+						if err != nil {
+							return "", err
+						}
+						return "规则集已更新", set.download(ctx)
+					}, status.Set)
+				}),
+				input("规则集的目标策略", rulePolicy),
+				action("用规则集生成配置副本", func() {
+					name, policy := ruleName.Get(), rulePolicy.Get()
+					changeLibrary(func(_ context.Context, library *profileLibrary) error {
+						set, err := findRuleSet(name)
+						if err != nil {
+							return err
+						}
+						return library.addRuleSetCopy(set, policy)
+					}, "已生成并选中配置副本")
 				}),
 				core.Text{ContentFunc: ruleList.Get, Style: core.Style{Color: palette.Text}},
 				action("Sub-Store", func() {
