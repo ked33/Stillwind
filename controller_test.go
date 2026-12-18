@@ -77,3 +77,34 @@ func TestControllerDisconnectsOnlyMatchingGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestGroupDelaysRanksAvailableAndHidesFailures(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/proxies/Group":
+			fmt.Fprint(w, `{"all":["Slow","Offline","Fast"]}`)
+		case "/proxies/Slow/delay", "/proxies/Fast/delay", "/proxies/Offline/delay":
+			if r.URL.Query().Get("timeout") != "1500" {
+				t.Errorf("unexpected timeout %q", r.URL.RawQuery)
+			}
+			switch r.URL.Path {
+			case "/proxies/Slow/delay":
+				fmt.Fprint(w, `{"delay":200}`)
+			case "/proxies/Fast/delay":
+				fmt.Fprint(w, `{"delay":20}`)
+			default:
+				w.WriteHeader(http.StatusGatewayTimeout)
+			}
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	api := controller{address: server.URL}
+	got, err := api.groupDelays(context.Background(), "Group", "", 1500, 2, true)
+	want := "3/3 已测 · 2 可用\nFast · 20 ms\nSlow · 200 ms"
+	if err != nil || got != want {
+		t.Fatalf("group delays = %q, %v; want %q", got, err, want)
+	}
+}
