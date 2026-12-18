@@ -30,6 +30,7 @@ type subscriptionOptions struct {
 	Method string
 	Timeout int
 	Direct bool
+	ProxyURL string
 	Headers map[string]string
 	Body string
 	UsageOverride string
@@ -114,7 +115,26 @@ func (options subscriptionOptions) download(ctx context.Context, source string) 
 	if options.Timeout != 0 {
 		client.Timeout = time.Duration(options.Timeout)*time.Second
 	}
-	if options.Direct {
+	proxyURL := strings.TrimSpace(options.ProxyURL)
+	if proxyURL != "" {
+		if options.Direct {
+			return nil, errors.New("Direct 与 ProxyURL 不能同时使用")
+		}
+		proxy, err := url.Parse(proxyURL)
+		if err != nil || proxy.Hostname() == "" || proxy.Path != "" && proxy.Path != "/" ||
+			proxy.RawQuery != "" || proxy.Fragment != "" {
+			return nil, errors.New("订阅代理 URL 无效")
+		}
+		switch proxy.Scheme {
+		case "http", "https", "socks5", "socks5h":
+		default:
+			return nil, errors.New("订阅代理仅支持 HTTP、HTTPS 或 SOCKS5")
+		}
+		transport := directSubscriptions.Clone()
+		transport.Proxy = http.ProxyURL(proxy)
+		transport.DisableKeepAlives = true
+		client.Transport = transport
+	} else if options.Direct {
 		client.Transport = directSubscriptions
 	}
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {

@@ -620,7 +620,7 @@ func main() {
 				},
 				input("可选 onSubscribe JavaScript 文件路径", subscribeScript),
 				input("可选配置名称", profileName),
-				input("订阅请求 JSON（UserAgent、Method、Timeout、Direct、Headers、Body、UsageOverride）", subscriptionRequest),
+				input("订阅请求 JSON（UserAgent、Method、Timeout、Direct、ProxyURL、Headers、Body、UsageOverride）", subscriptionRequest),
 				action("保存请求参数并更新选中订阅", func() {
 					options, err := parseSubscriptionOptions(subscriptionRequest.Get())
 					if err != nil {
