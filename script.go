@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/dop251/goja"
@@ -33,6 +34,40 @@ func generateProfile(ctx context.Context, path string, data []byte) ([]byte, err
 }
 
 func runScriptHook(ctx context.Context, path, hook string, argument any) ([]byte, error) {
+	input, err := json.Marshal(argument)
+	if err != nil {
+		return nil, fmt.Errorf("%s 只接受可表示为 JSON 的 YAML 字段", hook)
+	}
+
+	return runJavaScript(ctx, path, hook, string(input), false)
+}
+
+func runTaskScript(ctx context.Context, path string) (string, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return "", errors.New("请输入本地 JavaScript 文件路径")
+	}
+	output, err := runJavaScript(ctx, path, "任务脚本", "", true)
+	if err != nil {
+		return "", err
+	}
+	text := "任务已完成"
+	if len(output) != 0 {
+		result := string(output)
+		runes := 0
+		for offset := range result {
+			if runes == 400 {
+				result = result[:offset] + "…"
+				break
+			}
+			runes++
+		}
+		text += " · " + result
+	}
+	return text, nil
+}
+
+func runJavaScript(ctx context.Context, path, hook, input string, task bool) ([]byte, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -46,23 +81,23 @@ func runScriptHook(ctx context.Context, path, hook string, argument any) ([]byte
 		return nil, errors.New("JavaScript 文件超过 1 MiB")
 	}
 
-	input, err := json.Marshal(argument)
-	if err != nil {
-		return nil, fmt.Errorf("%s 只接受可表示为 JSON 的 YAML 字段", hook)
-	}
-
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	vm := goja.New()
 	stopInterrupt := context.AfterFunc(ctx, func() { vm.Interrupt(ctx.Err()) })
 	defer stopInterrupt()
-	if err := vm.Set("__stillwindConfig", string(input)); err != nil {
-		return nil, err
+	var result goja.Value
+	if task {
+		result, err = vm.RunScript("task.js", "(async function(){\n"+string(script)+"\n})()")
+	} else {
+		if err := vm.Set("__stillwindConfig", input); err != nil {
+			return nil, err
+		}
+		if _, err := vm.RunScript("plugin.js", string(script)); err != nil {
+			return nil, scriptExecutionError(ctx, hook)
+		}
+		result, err = vm.RunString(hook + "(JSON.parse(__stillwindConfig))")
 	}
-	if _, err := vm.RunScript("plugin.js", string(script)); err != nil {
-		return nil, scriptExecutionError(ctx, hook)
-	}
-	result, err := vm.RunString(hook + "(JSON.parse(__stillwindConfig))")
 	if err != nil {
 		return nil, scriptExecutionError(ctx, hook)
 	}
@@ -85,6 +120,9 @@ func runScriptHook(ctx context.Context, path, hook string, argument any) ([]byte
 		return nil, scriptExecutionError(ctx, hook)
 	}
 	if goja.IsUndefined(encoded) {
+		if task {
+			return nil, nil
+		}
 		return nil, fmt.Errorf("%s 必须返回一个值", hook)
 	}
 	output := encoded.String()

@@ -85,3 +85,21 @@ func TestSubscriptionHookPreservesProviders(t *testing.T) {
 		t.Fatalf("unexpected config %#v", config)
 	}
 }
+
+func TestTaskScript(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "task.js")
+	for _, tc := range []struct {
+		code string
+		want string
+	}{
+		{"await Promise.resolve();", "任务已完成"},
+		{"return await Promise.resolve(42);", "任务已完成 · 42"},
+	} {
+		if err := os.WriteFile(path, []byte(tc.code), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := runTaskScript(context.Background(), path); err != nil || got != tc.want {
+			t.Fatalf("result = %q, %v, want %q", got, err, tc.want)
+		}
+	}
+}

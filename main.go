@@ -18,6 +18,7 @@ func main() {
 		status := core.NewSignal(cx, "请选择本地 YAML 或完整配置订阅")
 		source := core.NewSignal(cx, "")
 		script := core.NewSignal(cx, "")
+		taskScript := core.NewSignal(cx, "")
 		subscribeScript := core.NewSignal(cx, "")
 		profile := core.NewSignal(cx, "")
 		profileName := core.NewSignal(cx, "")
@@ -261,6 +262,13 @@ func main() {
 						connections.Set("")
 						status.Set(message)
 					})
+				}),
+				input("本地任务 JavaScript 文件路径", taskScript),
+				action("运行 JavaScript 任务", func() {
+					path := taskScript.Get()
+					run(func(ctx context.Context) (string, error) {
+						return runTaskScript(ctx, path)
+					}, status.Set)
 				}),
 				action("Sub-Store", func() {
 					cx.OpenURL("https://sub.xream.eu.org/", func(opened bool) {
