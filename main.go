@@ -20,6 +20,7 @@ func main() {
 		script := core.NewSignal(cx, "")
 		profile := core.NewSignal(cx, "")
 		profileName := core.NewSignal(cx, "")
+		exportPath := core.NewSignal(cx, "")
 		profileNumber := core.NewSignal(cx, "")
 		profileList := core.NewSignal(cx, "")
 		var activeController func() (controller, error)
@@ -159,6 +160,13 @@ func main() {
 					changeLibrary(func(_ context.Context, library *profileLibrary) error {
 						return library.forgetCurrent()
 					}, "已从列表移除")
+				}),
+				input("导出 YAML 的绝对路径", exportPath),
+				action("导出选中的配置", func() {
+					path, destination := profile.Get(), exportPath.Get()
+					run(func(context.Context) (string, error) {
+						return "已导出 YAML", exportProfile(path, destination)
+					}, status.Set)
 				}),
 				action("启动核心", func() {
 					path := profile.Get()

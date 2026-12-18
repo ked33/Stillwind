@@ -98,3 +98,34 @@ func importProfile(ctx context.Context, source, script string) (string, error) {
 	}
 	return file.Name(), nil
 }
+
+func exportProfile(path, destination string) error {
+	if path == "" {
+		return errors.New("请先选中配置")
+	}
+	destination = strings.TrimSpace(destination)
+	if !filepath.IsAbs(destination) {
+		return errors.New("请输入导出文件的绝对路径")
+	}
+	source, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	output, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if errors.Is(err, os.ErrExist) {
+		return errors.New("导出位置已有文件，请换一个文件名")
+	}
+	if err != nil {
+		return err
+	}
+	size, copyErr := io.Copy(output, io.LimitReader(source, maxProfileBytes+1))
+	closeErr := output.Close()
+	if size > maxProfileBytes {
+		copyErr = errors.Join(copyErr, errors.New("配置超过 8 MiB"))
+	}
+	if err := errors.Join(copyErr, closeErr); err != nil {
+		return errors.Join(err, os.Remove(destination))
+	}
+	return nil
+}
