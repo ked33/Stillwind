@@ -326,6 +326,23 @@ func main() {
 						return library.refresh(ctx)
 					}, "已下载订阅，下次启动时生效")
 				}),
+				action("更新全部订阅", func() {
+					var library profileLibrary
+					run(func(ctx context.Context) (string, error) {
+						message, err := refreshSubscriptions(ctx)
+						if err != nil {
+							return "", err
+						}
+						libraryMu.Lock()
+						defer libraryMu.Unlock()
+						library, err = readLibrary()
+						return message, err
+					}, func(message string) {
+						profile.Set(library.current())
+						profileList.Set(library.summary())
+						status.Set(message)
+					})
+				}),
 				action("从列表移除选中的配置", func() {
 					changeLibrary(func(_ context.Context, library *profileLibrary) error {
 						return library.forgetCurrent()
