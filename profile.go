@@ -98,11 +98,11 @@ func importProfile(ctx context.Context, source, script, subscribeScript string) 
 	if path != "" {
 		dir = filepath.Dir(path)
 	} else {
-		base, err := os.UserConfigDir()
+		base, err := stillwindDataDir()
 		if err != nil {
 			return "", err
 		}
-		dir = filepath.Join(base, "Stillwind", "profiles")
+		dir = filepath.Join(base, "profiles")
 	}
 	return writeProfile(dir, data)
 }

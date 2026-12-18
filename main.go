@@ -14,6 +14,7 @@ import (
 
 func main() {
 	nsgo.Run(func(cx *core.Scope) core.Node {
+		setNativeDataDir(cx.DataDir())
 		palette := cx.Palette()
 		status := core.NewSignal(cx, "请选择本地 YAML 或完整配置订阅")
 		source := core.NewSignal(cx, "")

@@ -30,11 +30,11 @@ type profileLibrary struct {
 }
 
 func libraryPath() (string, error) {
-	base, err := os.UserConfigDir()
+	base, err := stillwindDataDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(base, "Stillwind", "profile-library.json"), nil
+	return filepath.Join(base, "profile-library.json"), nil
 }
 
 func readLibrary() (profileLibrary, error) {
@@ -206,11 +206,11 @@ func (library *profileLibrary) addClipboard(ctx context.Context, text, script, n
 		}
 		data = generated
 	}
-	base, err := os.UserConfigDir()
+	base, err := stillwindDataDir()
 	if err != nil {
 		return err
 	}
-	path, err := writeProfile(filepath.Join(base, "Stillwind", "profiles"), data)
+	path, err := writeProfile(filepath.Join(base, "profiles"), data)
 	if err != nil {
 		return err
 	}
