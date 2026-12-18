@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -165,10 +167,7 @@ func (c controller) groups(ctx context.Context) (string, error) {
 	return strings.TrimSpace(display.String()), nil
 }
 
-func (c controller) proxyDelay(ctx context.Context, name, target string) (string, error) {
-	if name == "" {
-		return "", errors.New("请输入节点名称")
-	}
+func delayQuery(target string, timeout int) (string, error) {
 	target = strings.TrimSpace(target)
 	if target == "" {
 		target = "https://www.gstatic.com/generate_204"
@@ -177,18 +176,102 @@ func (c controller) proxyDelay(ctx context.Context, name, target string) (string
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil {
 		return "", errors.New("测试地址必须是有效的 HTTP(S) URL")
 	}
-	query := url.Values{"url": {target}, "timeout": {"3000"}}
-	var result struct {
-		Delay int
+	query := url.Values{"url": {target}, "timeout": {strconv.Itoa(timeout)}}
+	return query.Encode(), nil
+}
+
+func (c controller) nodeDelay(ctx context.Context, name, query string) (int, error) {
+	if name == "" || name == "." || name == ".." {
+		return 0, errors.New("请输入有效的节点名称")
 	}
-	path := "/proxies/" + url.PathEscape(name) + "/delay?" + query.Encode()
+	var result struct{ Delay int }
+	path := "/proxies/" + url.PathEscape(name) + "/delay?" + query
 	if err := c.request(ctx, http.MethodGet, path, "", &result); err != nil {
-		return "", err
+		return 0, err
 	}
 	if result.Delay <= 0 {
-		return "", errors.New("核心未返回有效延迟")
+		return 0, errors.New("核心未返回有效延迟")
 	}
-	return fmt.Sprintf("%s · %d ms", name, result.Delay), nil
+	return result.Delay, nil
+}
+
+func (c controller) proxyDelay(ctx context.Context, name, target string) (string, error) {
+	query, err := delayQuery(target, 3000)
+	if err != nil {
+		return "", err
+	}
+	delay, err := c.nodeDelay(ctx, name, query)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s · %d ms", name, delay), nil
+}
+
+func (c controller) groupDelays(ctx context.Context, group, target string, timeout, parallel int, hideUnavailable bool) (string, error) {
+	if group == "" || group == "." || group == ".." {
+		return "", errors.New("请输入有效的代理组名称")
+	}
+	if timeout < 100 || timeout > 4500 || parallel < 1 || parallel > 8 {
+		return "", errors.New("单节点超时应为 100–4500 毫秒，并发数应为 1–8")
+	}
+	query, err := delayQuery(target, timeout)
+	if err != nil {
+		return "", err
+	}
+	var members struct{ All []string }
+	if err := c.request(ctx, http.MethodGet, "/proxies/"+url.PathEscape(group), "", &members); err != nil {
+		return "", err
+	}
+	if len(members.All) == 0 {
+		return "", errors.New("代理组没有可测速的成员")
+	}
+	type delayResult struct {
+		name string
+		delay int
+	}
+	results := make([]delayResult, len(members.All))
+	var next atomic.Int64
+	var workers sync.WaitGroup
+	for range min(parallel, len(members.All)) {
+		workers.Go(func() {
+			for ctx.Err() == nil {
+				i := int(next.Add(1) - 1)
+				if i >= len(members.All) {
+					return
+				}
+				name := members.All[i]
+				delay, err := c.nodeDelay(ctx, name, query)
+				if err != nil && ctx.Err() != nil {
+					return
+				}
+				results[i] = delayResult{name: name, delay: delay}
+			}
+		})
+	}
+	workers.Wait()
+	sort.SliceStable(results, func(i, j int) bool {
+		return results[i].delay > 0 && (results[j].delay == 0 || results[i].delay < results[j].delay)
+	})
+	var text strings.Builder
+	completed, available := 0, 0
+	for _, result := range results {
+		if result.name == "" {
+			continue
+		}
+		completed++
+		if result.delay > 0 {
+			available++
+		}
+		if (result.delay == 0 && hideUnavailable) || text.Len()+len(result.name) > 8192 {
+			continue
+		}
+		if result.delay == 0 {
+			fmt.Fprintf(&text, "\n%s · 不可用", result.name)
+		} else {
+			fmt.Fprintf(&text, "\n%s · %d ms", result.name, result.delay)
+		}
+	}
+	return fmt.Sprintf("%d/%d 已测 · %d 可用%s", completed, len(results), available, text.String()), nil
 }
 
 type controllerConnections struct {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,6 +42,10 @@ func main() {
 		group := core.NewSignal(cx, "")
 		node := core.NewSignal(cx, "")
 		testURL := core.NewSignal(cx, "")
+		delayTimeout := core.NewSignal(cx, "3000")
+		delayParallel := core.NewSignal(cx, "4")
+		delayHideUnavailable := core.NewSignal(cx, false)
+		delayResults := core.NewSignal(cx, "")
 		connectionID := core.NewSignal(cx, "")
 		connections := core.NewSignal(cx, "")
 		logs := core.NewSignal(cx, "")
@@ -408,6 +413,28 @@ func main() {
 						return api.proxyDelay(ctx, name, target)
 					}, status.Set)
 				}),
+				input("批量测速每个节点的超时（毫秒）", delayTimeout),
+				input("批量测速并发数", delayParallel),
+				base.Checkbox{
+					Label: "隐藏不可用节点",
+					Checked: delayHideUnavailable.Get, OnChange: delayHideUnavailable.Set,
+				},
+				action("测试代理组成员延迟", func() {
+					name, target, hide := group.Get(), testURL.Get(), delayHideUnavailable.Get()
+					timeout, timeoutErr := strconv.Atoi(strings.TrimSpace(delayTimeout.Get()))
+					parallel, parallelErr := strconv.Atoi(strings.TrimSpace(delayParallel.Get()))
+					if timeoutErr != nil || parallelErr != nil {
+						status.Set("测速超时和并发数需要填写整数")
+						return
+					}
+					control(func(ctx context.Context, api controller) (string, error) {
+						return api.groupDelays(ctx, name, target, timeout, parallel, hide)
+					}, func(results string) {
+						delayResults.Set(results)
+						status.Set("批量测速已结束")
+					})
+				}),
+				core.Text{ContentFunc: delayResults.Get, Style: core.Style{Color: palette.Text}},
 				action("刷新连接概览", func() {
 					control(func(ctx context.Context, api controller) (string, error) {
 						return api.connectionSummary(ctx)
