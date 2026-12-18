@@ -532,6 +532,12 @@ func main() {
 						return appendTask(tasks, "", expression, true)
 					})
 				}),
+				action("定时更新全部启用的规则集", func() {
+					expression := taskCron.Get()
+					changeTasks(func(tasks []scheduledTask) ([]scheduledTask, error) {
+						return appendRuleRefreshTask(tasks, expression)
+					})
+				}),
 				action("刷新计划任务和最近结果", func() { changeTasks(nil) }),
 				core.Text{ContentFunc: taskList.Get, Style: core.Style{Color: palette.Text}},
 				input("计划任务编号", taskNumber),
@@ -603,6 +609,10 @@ func main() {
 						return "规则集已更新", set.download(ctx)
 					}, status.Set)
 				}),
+				action("更新全部启用的规则集", func() {
+					run(refreshRuleSets, status.Set)
+				}),
+				action("下移指定规则集", func() { changeRule("down") }),
 				action("切换指定规则集的启用状态", func() { changeRule("toggle") }),
 				action("上移指定规则集", func() { changeRule("up") }),
 				action("移除指定规则集", func() { changeRule("remove") }),

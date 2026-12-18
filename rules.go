@@ -182,6 +182,32 @@ func updateRuleSets(change func([]ruleSet) ([]ruleSet, error)) (string, error) {
 	return strings.TrimSpace(summary.String()), nil
 }
 
+func refreshRuleSets(ctx context.Context) (string, error) {
+	sets, err := readRuleSets()
+	if err != nil {
+		return "", err
+	}
+	var updated, failed int
+	for _, set := range sets {
+		if ctx.Err() != nil {
+			break
+		}
+		if set.Disabled {
+			continue
+		}
+		if err := set.download(ctx); err != nil {
+			failed++
+		} else {
+			updated++
+		}
+	}
+	summary := fmt.Sprintf("规则集更新成功 %d 个，失败 %d 个", updated, failed)
+	if ctx.Err() != nil {
+		summary += " · 已停止剩余更新"
+	}
+	return summary, nil
+}
+
 func findRuleSet(name string) (ruleSet, error) {
 	sets, err := readRuleSets()
 	if err != nil {
@@ -326,6 +352,11 @@ func editSavedRuleSet(sets []ruleSet, name, operation string) ([]ruleSet, error)
 				return nil, errors.New("规则集已在列表顶部")
 			}
 			sets[i-1], sets[i] = sets[i], sets[i-1]
+		case "down":
+			if i+1 == len(sets) {
+				return nil, errors.New("规则集已在列表底部")
+			}
+			sets[i], sets[i+1] = sets[i+1], sets[i]
 		}
 		return sets, nil
 	}

@@ -21,6 +21,7 @@ type scheduledTask struct {
 	Expression string
 	Disabled bool
 	RefreshSubscriptions bool
+	RefreshRuleSets bool
 	PluginFile string
 	PluginName string
 }
@@ -228,6 +229,10 @@ func (scheduler *taskScheduler) runTask(ctx context.Context, task scheduledTask)
 		batch, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
 		message, err = refreshSubscriptions(batch)
+	} else if task.RefreshRuleSets {
+		batch, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		defer cancel()
+		message, err = refreshRuleSets(batch)
 	} else if task.PluginFile != "" {
 		message, err = runScheduledPlugin(ctx, task.PluginFile)
 	} else {
@@ -276,7 +281,7 @@ func editTask(tasks []scheduledTask, number, path, expression string) ([]schedul
 		return nil, err
 	}
 	existing := tasks[index]
-	if existing.PluginFile != "" {
+	if existing.PluginFile != "" || existing.RefreshRuleSets {
 		expression = strings.TrimSpace(expression)
 		if err := validateTaskCron(expression); err != nil {
 			return nil, err
@@ -313,6 +318,9 @@ func (task scheduledTask) name() string {
 	if task.RefreshSubscriptions {
 		return "更新全部订阅"
 	}
+	if task.RefreshRuleSets {
+		return "更新全部启用的规则集"
+	}
 	return filepath.Base(task.Path)
 }
 
@@ -324,6 +332,17 @@ func validateTaskCron(expression string) error {
 		return fmt.Errorf("Cron 表达式无效：%w", err)
 	}
 	return nil
+}
+
+func appendRuleRefreshTask(tasks []scheduledTask, expression string) ([]scheduledTask, error) {
+	tasks, err := appendTask(tasks, "", expression, true)
+	if err != nil {
+		return nil, err
+	}
+	task := &tasks[len(tasks)-1]
+	task.RefreshSubscriptions = false
+	task.RefreshRuleSets = true
+	return tasks, nil
 }
 
 func appendPluginTask(tasks []scheduledTask, number, expression string) ([]scheduledTask, error) {
