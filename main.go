@@ -33,6 +33,7 @@ func main() {
 		profileList := core.NewSignal(cx, "")
 		var activeController func() (controller, error)
 		var activeExit *atomic.Pointer[string]
+		var activeTUN bool
 		groups := core.NewSignal(cx, "")
 		mode := core.NewSignal(cx, "")
 		group := core.NewSignal(cx, "")
@@ -183,6 +184,7 @@ func main() {
 		}
 		clearActiveCore := func(message string) {
 			activeExit = nil
+			activeTUN = false
 			activeController = nil
 			connections.Set("")
 			groups.Set("")
@@ -205,6 +207,7 @@ func main() {
 					return
 				}
 				activeExit = exit
+				activeTUN = forceTUN
 				activeController = sync.OnceValues(func() (controller, error) { return loadController(path) })
 				groups.Set("")
 				status.Set(message)
@@ -564,6 +567,19 @@ func main() {
 		}
 		if runtime.GOOS == "windows" {
 			page.Children = append(page.Children,
+				action("用选中的配置重启 Windows 核心", func() {
+					path := profile.Get()
+					forceTUN := activeTUN
+					run(func(ctx context.Context) (string, error) {
+						if err := kernel.validateProfile(ctx, path); err != nil {
+							return "", err
+						}
+						return "已停止旧核心，正在重新启动…", kernel.stop()
+					}, func(message string) {
+						clearActiveCore(message)
+						startKernel(forceTUN)
+					})
+				}),
 				action("以 Windows TUN 模式启动", func() { startKernel(true) }),
 				action("用 Mihomo 校验选中的配置", func() {
 					path := profile.Get()
