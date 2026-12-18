@@ -87,3 +87,29 @@ func TestUpdatedRulesMatchGeneratedProvider(t *testing.T) {
 		t.Fatal("expected only the matching cache to trigger restart")
 	}
 }
+
+func TestRuleCatalogSearchAndImport(t *testing.T) {
+	const fixture = `{
+		"geoip":"https://example.com/ip/",
+		"geosite":"https://example.com/site/",
+		"list":[{"name":"cn","type":"geoip","count":10},{"name":"cn","type":"geosite","count":3}]
+	}`
+	catalog, err := decodeRuleCatalog(strings.NewReader(fixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output := catalog.search("GEOSITE"); !strings.Contains(output, "geosite:cn") || strings.Contains(output, "geoip:cn") {
+		t.Fatalf("unexpected search result: %q", output)
+	}
+	set, err := catalog.ruleSet("geoip:cn", "mrs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if set.Behavior != "ipcidr" || set.Source != "https://example.com/ip/cn.mrs" {
+		t.Fatalf("unexpected imported rule set: %+v", set)
+	}
+	invalid := strings.Replace(fixture, "https://example.com/ip/", "file:///tmp/", 1)
+	if _, err := decodeRuleCatalog(strings.NewReader(invalid)); err == nil {
+		t.Fatal("invalid download base accepted")
+	}
+}

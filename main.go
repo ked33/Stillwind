@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -604,6 +605,9 @@ func main() {
 			}
 			cx.ReadClipboard(apply)
 		}
+		catalogQuery := core.NewSignal(cx, "")
+		catalogID := core.NewSignal(cx, "")
+		catalogOutput := core.NewSignal(cx, "")
 		page := core.Stack{
 			Style: core.Style{FlexGrow: 1, Padding: core.All(24), Gap: 10, Background: palette.Background},
 			Children: []core.Node{
@@ -1159,6 +1163,40 @@ func main() {
 					number := taskNumber.Get()
 					changeTasks(func(tasks []scheduledTask) ([]scheduledTask, error) {
 						return changeTaskNumber(tasks, number, true)
+					})
+				}),
+				input("规则集中心搜索", catalogQuery),
+				action("更新规则集中心索引", func() { run(refreshRuleCatalog, catalogOutput.Set) }),
+				action("搜索已缓存的规则集中心索引", func() {
+					query := catalogQuery.Get()
+					run(func(context.Context) (string, error) {
+						catalog, err := readRuleCatalog()
+						if errors.Is(err, os.ErrNotExist) {
+							return "", errors.New("请先更新规则集中心索引")
+						}
+						if err != nil {
+							return "", err
+						}
+						return catalog.search(query), nil
+					}, catalogOutput.Set)
+				}),
+				core.Text{ContentFunc: catalogOutput.Get, Style: core.Style{Color: palette.Text}},
+				input("要导入的中心条目，例如 geosite:cn", catalogID),
+				action("按下方规则格式导入中心条目", func() {
+					id, format := catalogID.Get(), ruleFormat.Get()
+					run(func(ctx context.Context) (string, error) {
+						catalog, err := readRuleCatalog()
+						if err != nil {
+							return "", err
+						}
+						set, err := catalog.ruleSet(id, format)
+						if err != nil {
+							return "", err
+						}
+						return saveRuleSet(ctx, set, false)
+					}, func(summary string) {
+						ruleList.Set(summary)
+						status.Set("已导入规则集中心条目")
 					})
 				}),
 				input("规则集名称", ruleName),

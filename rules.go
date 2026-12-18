@@ -564,3 +564,160 @@ func usesUpdatedRules(path string, sets []ruleSet) bool {
 	}
 	return false
 }
+
+const ruleCatalogURL = "https://github.com/GUI-for-Cores/Ruleset-Hub/releases/download/latest/meta-full.json"
+
+type ruleCatalogItem struct {
+	Name, Type, Description string
+	Count int
+}
+
+type ruleCatalog struct {
+	Geosite, Geoip string
+	List []ruleCatalogItem
+}
+
+func (item ruleCatalogItem) id() string {
+	return item.Type + ":" + item.Name
+}
+
+func ruleCatalogPath() (string, error) {
+	path, err := ruleSetPath()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(path), "rule-catalog.json"), nil
+}
+
+func decodeRuleCatalog(reader io.Reader) (ruleCatalog, error) {
+	var catalog ruleCatalog
+	data, err := io.ReadAll(io.LimitReader(reader, ruleSetLimit+1))
+	if err != nil {
+		return catalog, err
+	}
+	if len(data) > ruleSetLimit || json.Unmarshal(data, &catalog) != nil || len(catalog.List) == 0 {
+		return ruleCatalog{}, errors.New("规则集中心索引无效")
+	}
+	for _, base := range []string{catalog.Geoip, catalog.Geosite} {
+		address, err := url.Parse(base)
+		if err != nil || address.Scheme != "https" || address.Hostname() == "" ||
+			address.User != nil || address.RawQuery != "" || address.Fragment != "" {
+			return ruleCatalog{}, errors.New("规则集中心下载地址无效")
+		}
+	}
+	seen := make(map[string]struct{}, len(catalog.List))
+	for _, item := range catalog.List {
+		if item.Name == "" || strings.ContainsAny(item.Name, "/\\,\r\n") ||
+			item.Type != "geoip" && item.Type != "geosite" {
+			return ruleCatalog{}, errors.New("规则集中心条目无效")
+		}
+		if _, duplicate := seen[item.id()]; duplicate {
+			return ruleCatalog{}, errors.New("规则集中心包含重复条目")
+		}
+		seen[item.id()] = struct{}{}
+	}
+	return catalog, nil
+}
+
+func readRuleCatalog() (ruleCatalog, error) {
+	path, err := ruleCatalogPath()
+	if err != nil {
+		return ruleCatalog{}, err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return ruleCatalog{}, err
+	}
+	defer file.Close()
+	return decodeRuleCatalog(file)
+}
+
+func refreshRuleCatalog(ctx context.Context) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ruleCatalogURL, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := profileClient.Do(req)
+	if err != nil {
+		return "", errors.New("规则集中心下载失败")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("规则集中心返回 HTTP %d", resp.StatusCode)
+	}
+	next, err := decodeRuleCatalog(resp.Body)
+	if err != nil {
+		return "", err
+	}
+	previous, _ := readRuleCatalog()
+	path, err := ruleCatalogPath()
+	if err != nil {
+		return "", err
+	}
+	if err := writeJSON(path, next); err != nil {
+		return "", err
+	}
+	if len(previous.List) == 0 {
+		return fmt.Sprintf("已下载规则集中心索引，共 %d 项", len(next.List)), nil
+	}
+	old := make(map[string]ruleCatalogItem, len(previous.List))
+	for _, item := range previous.List {
+		old[item.id()] = item
+	}
+	var added, updated, removed []string
+	for _, item := range next.List {
+		id := item.id()
+		if prior, ok := old[id]; !ok {
+			added = append(added, id)
+		} else if prior != item || item.Type == "geoip" && previous.Geoip != next.Geoip ||
+			item.Type == "geosite" && previous.Geosite != next.Geosite {
+			updated = append(updated, id)
+		}
+		delete(old, id)
+	}
+	for _, item := range previous.List {
+		if _, ok := old[item.id()]; ok {
+			removed = append(removed, item.id())
+		}
+	}
+	return fmt.Sprintf("新增 %d 项，移除 %d 项，更新 %d 项\n%s", len(added), len(removed), len(updated),
+		strings.Join(append(append(added, removed...), updated...), "\n")), nil
+}
+
+func (catalog ruleCatalog) search(query string) string {
+	query = strings.ToLower(strings.TrimSpace(query))
+	var results strings.Builder
+	count := 0
+	for _, item := range catalog.List {
+		if !strings.Contains(strings.ToLower(item.id()+" "+item.Description), query) {
+			continue
+		}
+		count++
+		if count <= 80 {
+			fmt.Fprintf(&results, "%s · %d · %s\n", item.id(), item.Count, item.Description)
+		}
+	}
+	if count == 0 {
+		return "没有匹配的规则集"
+	}
+	if count > 80 {
+		fmt.Fprintf(&results, "共 %d 项，请缩小搜索范围以查看更多结果", count)
+	}
+	return results.String()
+}
+
+func (catalog ruleCatalog) ruleSet(id, format string) (ruleSet, error) {
+	for _, item := range catalog.List {
+		if item.id() != strings.TrimSpace(id) {
+			continue
+		}
+		base, behavior := catalog.Geosite, "domain"
+		if item.Type == "geoip" {
+			base, behavior = catalog.Geoip, "ipcidr"
+		}
+		format = strings.ToLower(strings.TrimSpace(format))
+		return newRuleSet(item.Name+"-"+item.Type+"."+format,
+			strings.TrimRight(base, "/")+"/"+url.PathEscape(item.Name)+"."+format, behavior, format)
+	}
+	return ruleSet{}, errors.New("规则集中心没有该条目")
+}
