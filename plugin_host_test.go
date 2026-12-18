@@ -182,8 +182,17 @@ func TestPluginNamedExportsAndHookMetadata(t *testing.T) {
 		t.Fatalf("config = %#v, %v", config, err)
 	}
 	data, _, err = store.transformProfile(ctx, data, true)
-	if err != nil || !strings.Contains(string(data), "name: profile😀") {
+	if err != nil {
 		t.Fatalf("subscription = %s, %v", data, err)
+	}
+	var subscription struct {
+		Proxies []struct {
+			Name string
+			Type string
+		} `yaml:"proxies"`
+	}
+	if err := yaml.Unmarshal(data, &subscription); err != nil || len(subscription.Proxies) != 1 || subscription.Proxies[0].Name != "profile😀" || subscription.Proxies[0].Type != "direct" {
+		t.Fatalf("subscription proxies = %#v, %v", subscription.Proxies, err)
 	}
 }
 
