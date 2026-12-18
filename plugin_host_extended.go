@@ -60,21 +60,34 @@ func currentPluginHostCallbacks() pluginHostCallbacks {
 }
 
 func (host *pluginRuntime) asyncWork(work func(context.Context) (any, error)) goja.Value {
+	parent := host.ctx
+	if parent == nil {
+		parent = host.resourceCtx
+	}
+	return host.asyncWorkWithContext(parent, work)
+}
+
+func (host *pluginRuntime) asyncWorkWithContext(parent context.Context, work func(context.Context) (any, error)) goja.Value {
 	promise, resolve, reject := host.vm.NewPromise()
 	if host.pending.Add(1) > 32 {
 		host.pending.Add(-1)
 		_ = reject(host.vm.NewGoError(errors.New("插件并发异步任务超过 32 个")))
 		return host.vm.ToValue(promise)
 	}
-	ctx := host.ctx
-	if ctx == nil {
-		ctx = host.resourceCtx
-	}
 	lifetime := host.resourceCtx
-	ctx, cancel := context.WithCancel(ctx)
+	scope := host.eventScope
+	if scope != nil && parent == scope.ctx {
+		scope.retain()
+	} else {
+		scope = nil
+	}
+	ctx, cancel := context.WithCancel(parent)
 	stopLifetime := context.AfterFunc(lifetime, cancel)
 	jobs, vm := host.jobs, host.vm
 	go func() {
+		if scope != nil {
+			defer scope.release()
+		}
 		defer cancel()
 		defer stopLifetime()
 		result, err := work(ctx)
@@ -217,7 +230,10 @@ func (host *pluginRuntime) idleEvents(ctx context.Context, jobs <-chan func(), w
 
 func (host *pluginRuntime) runEventLocked(parent context.Context, job func()) {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
-	defer cancel()
+	scope := &pluginEventScope{ctx: ctx, cancel: cancel}
+	previousScope := host.eventScope
+	host.eventScope = scope
+	defer func() { host.eventScope = previousScope; scope.finish() }()
 	previous := host.ctx
 	host.ctx = ctx
 	vm := host.vm
@@ -235,6 +251,37 @@ func (host *pluginRuntime) runEventLocked(parent context.Context, job func()) {
 		host.recordEventError("插件后台事件执行失败")
 	}
 	host.persistEventStatus()
+}
+
+// Native work created by an idle JS turn outlives that synchronous turn, while
+// its deadline and the runtime lifetime still cancel the work. The next
+// Promise reaction receives its own event scope when the queued job runs.
+type pluginEventScope struct {
+	sync.Mutex
+	ctx        context.Context
+	cancel     context.CancelFunc
+	references int
+	finished   bool
+}
+
+func (scope *pluginEventScope) retain() { scope.Lock(); scope.references++; scope.Unlock() }
+func (scope *pluginEventScope) release() {
+	scope.Lock()
+	scope.references--
+	close := scope.finished && scope.references == 0
+	scope.Unlock()
+	if close {
+		scope.cancel()
+	}
+}
+func (scope *pluginEventScope) finish() {
+	scope.Lock()
+	scope.finished = true
+	close := scope.references == 0
+	scope.Unlock()
+	if close {
+		scope.cancel()
+	}
 }
 
 func (host *pluginRuntime) persistEventStatus() {
@@ -271,6 +318,7 @@ func (host *pluginRuntime) persistEventStatus() {
 }
 
 func (host *pluginRuntime) closeResources() {
+	host.closed.Store(true)
 	host.resourcesMu.Lock()
 	cancel := host.resourceCancel
 	processes := make([]*pluginManagedProcess, 0, len(host.processes))
@@ -287,6 +335,9 @@ func (host *pluginRuntime) closeResources() {
 	if cancel != nil {
 		cancel()
 	}
+	if host.mmdb != nil {
+		host.mmdb.closeAll()
+	}
 	for _, process := range processes {
 		process.stop()
 	}
@@ -298,6 +349,11 @@ func (host *pluginRuntime) closeResources() {
 func (host *pluginRuntime) registerExtendedTools() error {
 	ctx, cancel := context.WithCancel(context.Background())
 	host.resourcesMu.Lock()
+	if host.closed.Load() {
+		host.resourcesMu.Unlock()
+		cancel()
+		return errors.New("插件运行时已关闭")
+	}
 	host.resourceCtx, host.resourceCancel = ctx, cancel
 	host.processes = make(map[int]*pluginManagedProcess)
 	host.servers = make(map[string]*pluginManagedServer)
@@ -346,7 +402,12 @@ func (host *pluginRuntime) registerExtendedTools() error {
 		},
 		"interact": func(raw string) goja.Value {
 			id := host.pluginID()
-			return host.asyncWork(func(ctx context.Context) (any, error) {
+			var request pluginUIRequest
+			parent := host.ctx
+			if json.Unmarshal([]byte(raw), &request) == nil && strings.HasPrefix(request.Kind, "component") {
+				parent = host.resourceCtx
+			}
+			return host.asyncWorkWithContext(parent, func(ctx context.Context) (any, error) {
 				var request pluginUIRequest
 				if len(raw) > maxScriptBytes || json.Unmarshal([]byte(raw), &request) != nil {
 					return nil, errors.New("插件界面声明无效")
@@ -1296,6 +1357,9 @@ const pluginExtendedBootstrap = `
 	Plugins.confirm = async (title, body, options = {}) => interact({kind:"confirm", title, body, options});
 	Plugins.alert = async (title, body, options = {}) => interact({kind:"alert", title, body, options});
 	Plugins.ShowNativeUI = async specification => interact({...specification, kind:"form"});
+	Plugins.__ShowComponent = async component => interact({kind:"component",title:component.title||"",options:{component}});
+	Plugins.__UpdateComponent = async component => interact({kind:"component-update",title:component.title||"",options:{component}});
+	Plugins.__CloseComponent = async id => interact({kind:"component-close",options:{id}});
 	Plugins.picker = {single: async (title, options, initial = []) => interact({kind:"single",title,initial,options:{items:options}}), multi: async (title, options, initial = []) => interact({kind:"multi",title,initial,options:{items:options}})};
 	Plugins.message = Object.fromEntries(["info","warn","error","success"].map(kind => [kind, (body) => { native.notify(kind, String(body)); return {update: value => native.notify(kind, String(value)), destroy: () => {}}; }]));
 	Plugins.StartServer = async (address, id, handler, options = {}) => { const result = native.startServer(address, id, handler, JSON.stringify(options)); return {...result, close: async () => native.stopServer(id)}; };

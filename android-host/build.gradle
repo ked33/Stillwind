@@ -10,10 +10,54 @@ android {
         applicationId 'io.github.ked33.stillwind'
         minSdk 31
         targetSdk 36
-        def releaseName = System.getenv('GITHUB_REF_TYPE') == 'tag' ? System.getenv('GITHUB_REF_NAME') : 'v0.1.0'
-        def parts = releaseName != null && releaseName.matches('v[0-9]+\\.[0-9]+\\.[0-9]+') ? releaseName.substring(1).split('\\.') : ['0','1','0']
+        def releaseName = System.getenv('GITHUB_REF_TYPE') == 'tag' ? System.getenv('GITHUB_REF_NAME') : 'v0.2.0'
+        def parts = releaseName != null && releaseName.matches('v[0-9]+\\.[0-9]+\\.[0-9]+') ? releaseName.substring(1).split('\\.') : ['0','2','0']
         versionCode parts[0].toInteger() * 1000000 + parts[1].toInteger() * 1000 + parts[2].toInteger()
         versionName parts.join('.')
+        if (project.hasProperty('stillwindVersionCode')) {
+            versionCode project.property('stillwindVersionCode').toString().toInteger()
+        }
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+    }
+
+    def signingStore = System.getenv('STILLWIND_ANDROID_KEYSTORE_FILE')
+    def signingPassword = System.getenv('STILLWIND_ANDROID_KEYSTORE_PASSWORD')
+    def signingAlias = System.getenv('STILLWIND_ANDROID_KEY_ALIAS')
+    def signingKeyPassword = System.getenv('STILLWIND_ANDROID_KEY_PASSWORD')
+    signingConfigs {
+        release {
+            if (signingStore) {
+                storeFile file(signingStore)
+                storeType 'PKCS12'
+                storePassword signingPassword
+                keyAlias signingAlias
+                keyPassword signingKeyPassword
+            }
+        }
+    }
+    buildTypes {
+        release {
+            signingConfig signingConfigs.release
+            minifyEnabled false
+            debuggable false
+        }
+        smoke {
+            initWith debug
+            applicationIdSuffix '.smoke'
+            signingConfig signingConfigs.release
+            matchingFallbacks = ['debug']
+        }
+    }
+    testBuildType 'smoke'
+
+    tasks.configureEach { task ->
+        if (task.name.startsWith('validateSigning') && task.name != 'validateSigningDebug') {
+            task.doFirst {
+                if (!signingStore || !signingPassword || !signingAlias || !signingKeyPassword) {
+                    throw new GradleException('Fixed Stillwind signing credentials are required for release and smoke APKs')
+                }
+            }
+        }
     }
 
     compileOptions {
@@ -29,5 +73,9 @@ android {
 }
 
 dependencies {
-    implementation 'io.github.ked33.local:Stillwind:0.1.0@aar'
+    implementation 'io.github.ked33.local:Stillwind:0.2.0@aar'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test:rules:1.6.1'
+    androidTestImplementation 'androidx.test.uiautomator:uiautomator:2.3.0'
+    androidTestImplementation 'junit:junit:4.13.2'
 }

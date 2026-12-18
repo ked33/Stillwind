@@ -41,7 +41,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version=0.1.0
+          version=0.2.0
           if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             version="${GITHUB_REF_NAME#v}"
           fi
@@ -53,16 +53,27 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sources=(data_dir.go profile.go script.go script_test.go controller.go controller_test.go editor.go editor_test.go library.go scheduler.go scheduler_test.go rules.go rules_test.go plugins.go plugins_test.go plugin_host.go plugin_host_test.go plugin_host_extended.go plugin_host_extended_test.go tun_profile.go tun_profile_test.go vpn_profile.go vpn_profile_test.go share_links.go share_links_test.go migration.go migration_test.go backup.go backup_test.go native_settings.go native_settings_test.go locales.go locales_test.go desktop_settings.go desktop_test.go windows_tools.go windows_tools_test.go update.go update_test.go app_update.go app_update_other.go core_launch.go deep_link.go)
+          sources=(data_dir.go profile.go script.go script_test.go controller.go controller_test.go editor.go editor_test.go library.go library_transactions.go library_transactions_test.go resource_tasks.go scheduler.go scheduler_test.go rules.go rules_test.go plugins.go plugins_test.go plugin_host.go plugin_host_test.go plugin_host_extended.go plugin_host_extended_test.go plugin_modules.go plugin_modules_test.go plugin_compat.go plugin_compat_test.go plugin_edit.go plugin_mmdb.go plugin_mmdb_test.go native_plugin_bridge.go native_plugin_html.go native_plugin_html_test.go native_plugin_component_model.go native_plugin_component_test.go native_editor_model.go native_editor_model_test.go native_app_selector_model.go native_app_selector_model_test.go tun_profile.go tun_profile_test.go vpn_profile.go vpn_profile_test.go android_policy.go android_policy_test.go share_links.go share_links_test.go migration.go migration_test.go backup.go backup_test.go native_settings.go native_settings_test.go locales.go locales_test.go desktop_settings.go desktop_test.go windows_tools.go windows_tools_test.go update.go update_test.go app_update.go app_update_other.go core_launch.go core_prepare.go connection_settings.go deep_link.go validation.go validation_test.go performance_test.go core_log.go)
           if [[ "${{ matrix.target }}" == windows_x64 ]]; then
-            sources+=(plugin_process_windows.go)
+            sources+=(plugin_process_windows.go core_windows.go system_proxy_windows.go)
           else
-            sources+=(plugin_process_other.go)
+            sources+=(plugin_process_other.go core_other.go)
           fi
+          sources+=(resource_tasks_test.go)
           go test "${sources[@]}"
+          go test "${sources[@]}" -run '^$' -bench 'Benchmark' -benchtime=1s -benchmem > benchmark-${{ matrix.target }}.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Stillwind-benchmarks-${{ matrix.target }}
+          path: benchmark-${{ matrix.target }}.txt
+          if-no-files-found: error
       - name: Test VPN descriptor exchange on Linux
         if: matrix.target == 'android_arm64'
-        run: go test data_dir.go profile.go script.go library.go plugins.go plugin_host.go plugin_host_extended.go plugin_process_other.go rules.go native_settings.go locales.go share_links.go vpn_profile.go vpn_transport_unix.go vpn_transport_unix_test.go
+        shell: bash
+        run: |
+          set -euo pipefail
+          sources=(data_dir.go profile.go script.go library.go library_transactions.go plugins.go plugin_host.go plugin_host_extended.go plugin_modules.go plugin_compat.go plugin_edit.go plugin_mmdb.go native_plugin_bridge.go native_plugin_html.go plugin_process_other.go rules.go native_settings.go locales.go share_links.go vpn_profile.go vpn_transport_unix.go vpn_transport_unix_test.go)
+          go test "${sources[@]}"
       - name: Build Windows application
         if: matrix.target == 'windows_x64'
         run: go run github.com/nsgo-dev/nsgo/cmd/nsgo build -target windows_x64
@@ -88,6 +99,11 @@ jobs:
       - name: Package Android host
         if: matrix.target == 'android_arm64'
         shell: bash
+        env:
+          STILLWIND_ANDROID_KEYSTORE_BASE64: ${{ secrets.STILLWIND_ANDROID_KEYSTORE }}
+          STILLWIND_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.STILLWIND_ANDROID_KEYSTORE_PASSWORD }}
+          STILLWIND_ANDROID_KEY_ALIAS: ${{ secrets.STILLWIND_ANDROID_KEY_ALIAS }}
+          STILLWIND_ANDROID_KEY_PASSWORD: ${{ secrets.STILLWIND_ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           mapfile -t libraries < <(find dist -type f -name 'Stillwind.aar')
@@ -95,9 +111,39 @@ jobs:
             echo 'Expected one Stillwind.aar' >&2
             exit 1
           fi
-          gradle --no-daemon -p android-host -PnsgoAarDir="$(dirname "$(realpath "${libraries[0]}")")" assembleDebug
-          mkdir -p dist/releases
-          cp android-host/build/outputs/apk/debug/*-debug.apk dist/releases/Stillwind-android-arm64.apk
+          if [[ -z "$STILLWIND_ANDROID_KEYSTORE_BASE64" || -z "$STILLWIND_ANDROID_KEYSTORE_PASSWORD" || -z "$STILLWIND_ANDROID_KEY_ALIAS" || -z "$STILLWIND_ANDROID_KEY_PASSWORD" ]]; then
+            echo 'Fixed Android signing credentials are not configured' >&2
+            exit 1
+          fi
+          export STILLWIND_ANDROID_KEYSTORE_FILE="$RUNNER_TEMP/stillwind-release.p12"
+          printf '%s' "$STILLWIND_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$STILLWIND_ANDROID_KEYSTORE_FILE"
+          chmod 600 "$STILLWIND_ANDROID_KEYSTORE_FILE"
+          trap 'rm -f "$STILLWIND_ANDROID_KEYSTORE_FILE"' EXIT
+          aar_dir="$(dirname "$(realpath "${libraries[0]}")")"
+          gradle --no-daemon -p android-host -PnsgoAarDir="$aar_dir" assembleRelease assembleSmoke assembleSmokeAndroidTest
+          mkdir -p dist/releases dist/smoke
+          cp android-host/build/outputs/apk/release/*-release.apk dist/releases/Stillwind-android-arm64.apk
+          cp android-host/build/outputs/apk/smoke/*-smoke.apk dist/smoke/Stillwind-smoke.apk
+          cp android-host/build/outputs/apk/androidTest/smoke/*-androidTest.apk dist/smoke/Stillwind-smoke-androidTest.apk
+          apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          for apk in dist/releases/Stillwind-android-arm64.apk dist/smoke/Stillwind-smoke.apk; do
+            actual="$($apksigner verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr -d ':\r' | tr '[:upper:]' '[:lower:]')"
+            expected="$(tr -d '\r\n ' < android-host/signing-certificate.sha256)"
+            if [[ "$actual" != "$expected" ]]; then
+              echo 'Android certificate fingerprint mismatch' >&2
+              exit 1
+            fi
+          done
+          base_code="$($ANDROID_HOME/build-tools/35.0.0/aapt dump badging dist/smoke/Stillwind-smoke.apk | sed -n "s/^package: .*versionCode='\([0-9]*\)'.*/\1/p")"
+          gradle --no-daemon -p android-host -PnsgoAarDir="$aar_dir" -PstillwindVersionCode="$((base_code + 1))" assembleSmoke
+          cp android-host/build/outputs/apk/smoke/*-smoke.apk dist/smoke/Stillwind-smoke-upgrade.apk
+      - name: Upload Android device validation packages
+        if: matrix.target == 'android_arm64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Stillwind-android-smoke
+          path: dist/smoke/
+          if-no-files-found: error
       - name: Bundle Mihomo
         if: matrix.target == 'windows_x64'
         shell: pwsh

@@ -2,14 +2,18 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -19,13 +23,15 @@ type legacyMigrationProfile struct {
 	Data          []byte // Converted link lists and GUI profiles need a new file.
 	GenerateCode  []byte
 	SubscribeCode []byte
+	OriginDir     string
 }
 
 type legacyMigrationPlugin struct {
-	ID       string
-	Plugin   installedPlugin
-	Data     []byte
-	Metadata map[string]any
+	ID        string
+	Plugin    installedPlugin
+	Data      []byte
+	Metadata  map[string]any
+	OriginDir string
 }
 
 type legacyMigrationTask struct {
@@ -35,19 +41,23 @@ type legacyMigrationTask struct {
 }
 
 type legacyMigrationPlan struct {
-	Source   string
-	Profiles []legacyMigrationProfile
-	Rules    []ruleSet
-	Plugins  []legacyMigrationPlugin
-	Tasks    []legacyMigrationTask
-	Warnings []string
-	Original map[string][]byte
+	Source           string
+	Profiles         []legacyMigrationProfile
+	Rules            []ruleSet
+	Plugins          []legacyMigrationPlugin
+	Tasks            []legacyMigrationTask
+	Warnings         []string
+	Original         map[string][]byte
+	Assets           map[string][]byte
+	AssetDirectories map[string]bool
+	SelectedID       string
+	Settings         map[string]any
 }
 
 // Preview reads only the selected file or known manifests in the selected directory.
 // It performs no download, plugin execution, writes, or recursive directory scan.
 func previewLegacyMigration(path string) (legacyMigrationPlan, error) {
-	plan := legacyMigrationPlan{Original: make(map[string][]byte)}
+	plan := legacyMigrationPlan{Original: make(map[string][]byte), Assets: make(map[string][]byte), AssetDirectories: make(map[string]bool)}
 	path = strings.TrimSpace(path)
 	if !filepath.IsAbs(path) {
 		return plan, errors.New("请选择旧数据目录或最终 YAML 的绝对路径")
@@ -59,6 +69,9 @@ func previewLegacyMigration(path string) (legacyMigrationPlan, error) {
 	plan.Source = filepath.Clean(path)
 	if !info.IsDir() {
 		if err := plan.addProfile(path, filepath.Base(path), "", subscriptionOptions{}, subscriptionStats{}, false); err != nil {
+			return plan, err
+		}
+		if err := plan.collectProfileAssets(plan.Profiles[0].Data, filepath.Dir(path)); err != nil {
 			return plan, err
 		}
 		return plan, nil
@@ -88,7 +101,7 @@ func previewLegacyMigration(path string) (legacyMigrationPlan, error) {
 		plan.Original[name] = data
 		if name == "profiles.yaml" || name == "settings.yaml" || name == "user.yaml" {
 			if name != "profiles.yaml" {
-				plan.Warnings = append(plan.Warnings, name+" 保留原文；应用设置需在原生设置中重新确认")
+				plan.Warnings = append(plan.Warnings, name+"保留原文；可映射设置只写入尚不存在的原生设置文件，不覆盖已配置项")
 			}
 			continue
 		}
@@ -120,20 +133,68 @@ func previewLegacyMigration(path string) (legacyMigrationPlan, error) {
 				plan.Warnings = append(plan.Warnings, fmt.Sprintf("GUI 配置 %d 无法完整还原：%v；保留原文，请导出最终 YAML", i+1, err))
 				continue
 			}
-			entry := legacyMigrationProfile{Profile: savedProfile{Name: legacyString(row, "name")}, Data: generated}
+			entry := legacyMigrationProfile{Profile: savedProfile{ID: legacyString(row, "id"), Name: legacyString(row, "name")}, Data: generated, OriginDir: filepath.Join(base, "mihomo")}
 			if script, ok := row["scriptConfig"].(map[string]any); ok {
 				entry.GenerateCode = []byte(legacyString(script, "code"))
 			}
 			if len(entry.GenerateCode) != 0 {
-				plan.Warnings = append(plan.Warnings, fmt.Sprintf("GUI 配置 %d 的生成脚本保存但未执行，刷新前确认旧宿主 API 兼容", i+1))
+				plan.Warnings = append(plan.Warnings, fmt.Sprintf("GUI 配置 %d 的生成脚本导入时有界执行，失败时不写入数据清单", i+1))
+			}
+			for _, old := range plan.Profiles {
+				if entry.Profile.ID != "" && old.Profile.ID == entry.Profile.ID {
+					entry.Profile.Source, entry.Profile.Options, entry.Profile.Stats, entry.Profile.SubscriptionPaused = old.Profile.Source, old.Profile.Options, old.Profile.Stats, old.Profile.SubscriptionPaused
+					entry.SubscribeCode = old.SubscribeCode
+				}
 			}
 			plan.Profiles = append(plan.Profiles, entry)
+		}
+		// GUI profile order is authoritative. A subscription-restored profile shares
+		// the subscription ID and carries its refresh source/options into the GUI entry.
+		var ordered []legacyMigrationProfile
+		used := make(map[string]bool)
+		for _, row := range rows {
+			for _, entry := range plan.Profiles {
+				if entry.Profile.ID != "" && entry.Profile.ID == legacyString(row, "id") && len(entry.Data) > 0 {
+					ordered = append(ordered, entry)
+					used[entry.Profile.ID] = true
+					break
+				}
+			}
+		}
+		for _, entry := range plan.Profiles {
+			if entry.Profile.ID == "" || !used[entry.Profile.ID] {
+				ordered = append(ordered, entry)
+			}
+		}
+		plan.Profiles = ordered
+	}
+	for _, entry := range plan.Profiles {
+		if err := plan.collectProfileAssets(entry.Data, entry.OriginDir); err != nil {
+			return plan, err
+		}
+	}
+	if data := plan.Original["user.yaml"]; len(data) > 0 {
+		var settings map[string]any
+		if yaml.Unmarshal(data, &settings) == nil {
+			plan.Settings = settings
+			if kernel, ok := settings["kernel"].(map[string]any); ok {
+				plan.SelectedID = legacyString(kernel, "profile")
+			}
+			if values, ok := settings["pluginSettings"].(map[string]any); ok {
+				for i := range plan.Plugins {
+					if prefs, ok := values[plan.Plugins[i].ID].(map[string]any); ok {
+						for key, value := range prefs {
+							plan.Plugins[i].Plugin.Settings[key] = value
+						}
+					}
+				}
+			}
 		}
 	}
 	if len(plan.Profiles)+len(plan.Rules)+len(plan.Plugins)+len(plan.Tasks) == 0 && len(plan.Original) == 0 {
 		return plan, errors.New("所选目录未发现已知旧版清单或最终配置")
 	}
-	plan.Warnings = append(plan.Warnings, "登记的原始 YAML 和本地规则仍依赖旧目录，保留全部字段及相对引用；备份只包含 Stillwind 数据目录")
+	plan.Warnings = append(plan.Warnings, "配置和已引用缓存会复制到Stillwind目录，重写路径时保留内容与字段；远程订阅来源仍按原链接刷新")
 	return plan, nil
 }
 
@@ -184,14 +245,14 @@ func (plan *legacyMigrationPlan) addProfile(path, name, source string, options s
 	if err != nil {
 		return err
 	}
-	var generated []byte
+	generated := append([]byte(nil), data...)
 	if err := validateProfileYAML(data); err != nil {
 		generated, err = convertShareLinks(string(data))
 		if err != nil {
 			return errors.New("不是有效的最终 YAML 或可转换节点列表")
 		}
 	}
-	plan.Profiles = append(plan.Profiles, legacyMigrationProfile{Profile: savedProfile{Name: name, Path: path, Source: source, Options: options, Stats: stats, SubscriptionPaused: paused}, Data: generated})
+	plan.Profiles = append(plan.Profiles, legacyMigrationProfile{Profile: savedProfile{Name: name, Path: path, Source: source, Options: options, Stats: stats, SubscriptionPaused: paused}, Data: generated, OriginDir: filepath.Dir(path)})
 	return nil
 }
 
@@ -225,7 +286,7 @@ func (plan *legacyMigrationPlan) previewSubscription(base string, row map[string
 			options.UsageOverride = legacyString(response, "Subscription-Userinfo")
 		}
 	}
-	stats := subscriptionStats{Upload: uint64(max(0, legacyInt(row, "upload"))), Download: uint64(max(0, legacyInt(row, "download"))), Total: uint64(max(0, legacyInt(row, "total"))), Expire: legacyInt(row, "expire"), Updated: legacyInt(row, "updateTime") / 1000, Website: legacyString(row, "website")}
+	stats := subscriptionStats{Upload: uint64(max(0, legacyInt(row, "upload"))), Download: uint64(max(0, legacyInt(row, "download"))), Total: uint64(max(0, legacyInt(row, "total"))), Expire: legacyInt(row, "expire") / 1000, Updated: legacyInt(row, "updateTime") / 1000, Website: legacyString(row, "website")}
 	if list, ok := row["proxies"].([]any); ok {
 		stats.Nodes = len(list)
 	}
@@ -233,16 +294,44 @@ func (plan *legacyMigrationPlan) previewSubscription(base string, row map[string
 		plan.Warnings = append(plan.Warnings, fmt.Sprintf("订阅 %d 缺少有效本地缓存，未导入；原始来源已保留", index+1))
 	}
 	if len(plan.Profiles) != 0 && plan.Profiles[len(plan.Profiles)-1].Profile.Path == path {
-		plan.Profiles[len(plan.Profiles)-1].SubscribeCode = []byte(legacyString(row, "script"))
-	}
-	for _, key := range []string{"include", "exclude", "includeProtocol", "excludeProtocol", "proxyPrefix", "script"} {
-		if legacyString(row, key) != "" {
-			plan.Warnings = append(plan.Warnings, fmt.Sprintf("订阅 %d 的 %s 仅保留原文，刷新前需重新配置", index+1, key))
+		plan.Profiles[len(plan.Profiles)-1].Profile.ID = legacyString(row, "id")
+		plan.Profiles[len(plan.Profiles)-1].SubscribeCode = legacySubscriptionScript(row)
+		if legacyString(row, "type") == "Manual" {
+			plan.Profiles[len(plan.Profiles)-1].SubscribeCode = nil
 		}
+	}
+	if legacyString(row, "script") != "" {
+		plan.Warnings = append(plan.Warnings, fmt.Sprintf("订阅%d脚本通过兼容适配器保留节点变换；返回的subscription元数据变更保留原文，需重新确认", index+1))
 	}
 	if legacyBool(row, "inSecure") || mode == "kernel" {
 		plan.Warnings = append(plan.Warnings, fmt.Sprintf("订阅 %d 的 TLS/核心代理选项需重新确认", index+1))
 	}
+}
+
+func legacySubscriptionScript(row map[string]any) []byte {
+	options := map[string]any{}
+	for _, key := range []string{"include", "exclude", "includeProtocol", "excludeProtocol", "proxyPrefix"} {
+		options[key] = legacyString(row, key)
+	}
+	encoded, _ := json.Marshal(options)
+	metadata, _ := json.Marshal(row)
+	source := legacyString(row, "script")
+	if source == "" && legacyString(row, "include") == "" && legacyString(row, "exclude") == "" && legacyString(row, "includeProtocol") == "" && legacyString(row, "excludeProtocol") == "" && legacyString(row, "proxyPrefix") == "" {
+		return nil
+	}
+	return []byte(`const __legacyOptions=` + string(encoded) + `;const __legacySubscription=` + string(metadata) + `;
+const onSubscribe = async (proxies, incoming) => {
+ const smart = value => {if(!value)return null;try{return new RegExp(value)}catch(_){return new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'))}};
+ const include=smart(__legacyOptions.include),exclude=smart(__legacyOptions.exclude),protocol=smart(__legacyOptions.includeProtocol),excludedProtocol=smart(__legacyOptions.excludeProtocol);
+ proxies=proxies.filter(p=>(!include||include.test(p.name))&&(!exclude||!exclude.test(p.name))&&(!protocol||protocol.test(p.type))&&(!excludedProtocol||!excludedProtocol.test(p.type)));
+ if(__legacyOptions.proxyPrefix)proxies=proxies.map(p=>({...p,name:p.name.startsWith(__legacyOptions.proxyPrefix)?p.name:__legacyOptions.proxyPrefix+p.name}));
+ const subscription={...__legacySubscription,...(incoming||{})};
+ const result=await (async function(proxies,subscription){
+` + source + `
+ if(typeof onSubscribe==='function')return await onSubscribe(proxies,subscription);return proxies;
+ })(proxies,subscription);
+ if(Array.isArray(result))return result;if(result&&Array.isArray(result.proxies))return result.proxies;throw Error('旧onSubscribe需要返回节点数组或{proxies,subscription}');
+};`)
 }
 
 func (plan *legacyMigrationPlan) previewRuleSet(base string, row map[string]any, index int) {
@@ -306,8 +395,8 @@ func (plan *legacyMigrationPlan) previewPlugin(base string, row map[string]any, 
 		}
 		plugin.applyCatalogTriggers(selected)
 	}
-	plan.Plugins = append(plan.Plugins, legacyMigrationPlugin{ID: legacyString(row, "id"), Plugin: plugin, Data: data, Metadata: row})
-	plan.Warnings = append(plan.Warnings, fmt.Sprintf("插件 %d 默认停用，配置与菜单原文保留，启用前确认宿主兼容", index+1))
+	plan.Plugins = append(plan.Plugins, legacyMigrationPlugin{ID: legacyString(row, "id"), Plugin: plugin, Data: data, Metadata: row, OriginDir: filepath.Dir(path)})
+	plan.Warnings = append(plan.Warnings, fmt.Sprintf("插件 %d 默认停用，配置与菜单已映射，启用前确认宿主兼容", index+1))
 }
 
 func (plan *legacyMigrationPlan) previewTask(row map[string]any, index int) {
@@ -316,12 +405,30 @@ func (plan *legacyMigrationPlan) previewTask(row map[string]any, index int) {
 		plan.Warnings = append(plan.Warnings, fmt.Sprintf("任务 %d Cron 无法映射，原文保留", index+1))
 		return
 	}
-	entry := legacyMigrationTask{Task: scheduledTask{Expression: expression, Disabled: true}}
+	entry := legacyMigrationTask{Task: scheduledTask{ID: legacyString(row, "id"), Name: legacyString(row, "name"), Notify: legacyBool(row, "notification"), Expression: expression, Disabled: true}}
 	switch legacyString(row, "type") {
 	case "update::all::subscription":
 		entry.Task.RefreshSubscriptions = true
 	case "update::all::ruleset":
 		entry.Task.RefreshRuleSets = true
+	case "update::all::plugin":
+		entry.Task.RefreshPlugins = true
+	case "update::subscription":
+		for _, id := range legacyStringList(row["subscriptions"]) {
+			entry.Task.SubscriptionSources = append(entry.Task.SubscriptionSources, id)
+		}
+	case "update::ruleset":
+		for _, id := range legacyStringList(row["rulesets"]) {
+			name := plan.ruleNameForLegacyID(id)
+			if name == "" {
+				plan.Warnings = append(plan.Warnings, fmt.Sprintf("任务%d引用缺失规则集，未导入", index+1))
+				return
+			}
+			entry.Task.RuleSetNames = append(entry.Task.RuleSetNames, name)
+		}
+	case "update::plugin":
+		entry.Task.RefreshPlugins = true
+		entry.Task.PluginFiles = legacyStringList(row["plugins"])
 	case "run::script":
 		entry.Code = []byte(legacyString(row, "script"))
 		if len(entry.Code) == 0 {
@@ -329,8 +436,13 @@ func (plan *legacyMigrationPlan) previewTask(row map[string]any, index int) {
 		}
 	case "run::plugin":
 		ids, _ := row["plugins"].([]any)
+		if len(ids) > 1 {
+			entry.Task.RunPlugins = true
+			entry.Task.PluginFiles = legacyStringList(row["plugins"])
+			break
+		}
 		if len(ids) != 1 {
-			plan.Warnings = append(plan.Warnings, fmt.Sprintf("任务 %d 需要重新指定插件范围", index+1))
+			plan.Warnings = append(plan.Warnings, fmt.Sprintf("任务%d没有插件引用，未导入", index+1))
 			return
 		}
 		entry.PluginID, _ = ids[0].(string)
@@ -378,8 +490,43 @@ func (plan legacyMigrationPlan) importInto(library *profileLibrary) (string, err
 	updated := profileLibrary{Selected: library.Selected, Profiles: append([]savedProfile(nil), library.Profiles...)}
 	for _, entry := range plan.Profiles {
 		profile := entry.Profile
+		if profile.Source != "" && filepath.IsAbs(profile.Source) {
+			if err := plan.ensureAsset(profile.Source); err != nil {
+				return "", err
+			}
+			source := plan.assetDestination(profile.Source, dir)
+			if err := os.MkdirAll(filepath.Dir(source), 0700); err != nil {
+				return "", err
+			}
+			if err := writeNewOrMatchingFile(source, plan.Assets[profile.Source]); err != nil {
+				return "", err
+			}
+			profile.Source = source
+		}
+		var generatePath string
+		if len(entry.GenerateCode) > 0 {
+			digest := sha256.Sum256(entry.GenerateCode)
+			generatePath = filepath.Join(dir, fmt.Sprintf("generate-%x.js", digest[:12]))
+			if err := writeNewOrMatchingFile(generatePath, entry.GenerateCode); err != nil {
+				return "", err
+			}
+		}
 		if len(entry.Data) != 0 {
-			profile.Path, err = writeProfile(dir, entry.Data)
+			data := entry.Data
+			if generatePath != "" {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				generated, err := generateProfile(ctx, generatePath, data)
+				cancel()
+				if err != nil {
+					return "", fmt.Errorf("旧配置生成脚本执行失败：%w", err)
+				}
+				data = generated
+			}
+			data, relocateErr := plan.relocateProfileAssets(data, entry.OriginDir, dir)
+			if relocateErr != nil {
+				return "", relocateErr
+			}
+			profile.Path, err = writeProfile(dir, data)
 			if err != nil {
 				return "", err
 			}
@@ -410,11 +557,32 @@ func (plan legacyMigrationPlan) importInto(library *profileLibrary) (string, err
 			updated.Profiles = append(updated.Profiles, profile)
 		}
 	}
+	if plan.SelectedID != "" {
+		for index, profile := range updated.Profiles {
+			if profile.ID == plan.SelectedID {
+				updated.Selected = index
+				break
+			}
+		}
+	}
 	sets, err := readRuleSets()
 	if err != nil {
 		return "", err
 	}
 	for _, incoming := range plan.Rules {
+		if filepath.IsAbs(incoming.Source) {
+			source := incoming.Source
+			if err := plan.ensureAsset(source); err != nil {
+				return "", err
+			}
+			incoming.Source = plan.assetDestination(source, dir)
+			if err := os.MkdirAll(filepath.Dir(incoming.Source), 0700); err != nil {
+				return "", err
+			}
+			if err := writePluginFile(incoming.Source, plan.Assets[source]); err != nil {
+				return "", err
+			}
+		}
 		duplicate := false
 		for _, old := range sets {
 			duplicate = duplicate || old.Name == incoming.Name
@@ -452,6 +620,45 @@ func (plan legacyMigrationPlan) importInto(library *profileLibrary) (string, err
 		}
 		if err := writeNewOrMatchingFile(path, entry.Data); err != nil {
 			return "", err
+		}
+		if entry.OriginDir != "" {
+			targetDir := filepath.Dir(path)
+			err := filepath.WalkDir(entry.OriginDir, func(source string, item fs.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				if source == entry.OriginDir || item.IsDir() {
+					if item.IsDir() && strings.HasPrefix(item.Name(), ".") {
+						return filepath.SkipDir
+					}
+					return nil
+				}
+				if item.Type()&os.ModeSymlink != 0 {
+					return errors.New("插件模块目录包含软链接")
+				}
+				extension := strings.ToLower(filepath.Ext(source))
+				if extension != ".js" && extension != ".mjs" && extension != ".cjs" && extension != ".json" {
+					return nil
+				}
+				relative, err := filepath.Rel(entry.OriginDir, source)
+				if err != nil || !filepath.IsLocal(relative) {
+					return errors.New("插件模块路径越界")
+				}
+				if relative == "manifest.json" || filepath.Clean(source) == filepath.Clean(filepath.Join(entry.OriginDir, filepath.Base(entry.Plugin.Source))) {
+					return nil
+				}
+				if err := plan.ensureAsset(source); err != nil {
+					return err
+				}
+				destination := filepath.Join(targetDir, relative)
+				if err := os.MkdirAll(filepath.Dir(destination), 0700); err != nil {
+					return err
+				}
+				return writeNewOrMatchingFile(destination, plan.Assets[source])
+			})
+			if err != nil {
+				return "", err
+			}
 		}
 		if err := writeJSON(filepath.Join(dir, plugin.File+".legacy.json"), entry.Metadata); err != nil {
 			return "", err
@@ -501,14 +708,95 @@ func (plan legacyMigrationPlan) importInto(library *profileLibrary) (string, err
 	if err != nil {
 		return "", err
 	}
-	if err := replaceOwnedManifests(map[string]any{rulesPath: sets, store.manifest: store.plugins, path: tasks, profilesPath: updated}); err != nil {
+	assignProfileIDs(&updated)
+	manifests := map[string]any{rulesPath: sets, store.manifest: store.plugins, path: tasks, profilesPath: updated}
+	if len(plan.Settings) > 0 {
+		native, desktop, connection, launch := plan.mappedSettings()
+		for name, value := range map[string]any{"native-settings.json": native, "desktop-settings.json": desktop, "connection-settings.json": connection, "core-launch.json": launch} {
+			target := filepath.Join(base, name)
+			if _, err := os.Stat(target); errors.Is(err, os.ErrNotExist) {
+				manifests[target] = value
+			}
+		}
+	}
+	if err := replaceOwnedManifests(manifests); err != nil {
 		return "", err
 	}
 	*library = updated
 	return "迁移完成；旧配置与原始清单已保留。插件和任务已停用，刷新列表后按需启用。", nil
 }
 
+func (plan legacyMigrationPlan) mappedSettings() (nativeSettings, desktopSettings, connectionSettings, coreLaunchSettings) {
+	s := plan.Settings
+	native := defaultNativeSettings()
+	native.Appearance = legacyString(s, "theme")
+	if native.Appearance == "auto" || native.Appearance == "" {
+		native.Appearance = "system"
+	}
+	native.Language = normalizeNativeLocaleCode(legacyString(s, "lang"))
+	if native.Language == "" {
+		native.Language = "zh-CN"
+	}
+	native.Font = legacyString(s, "fontFamily")
+	native.UserAgent = legacyString(s, "userAgent")
+	native.RequestDirect = legacyString(s, "requestProxyMode") == "none"
+	if legacyString(s, "requestProxyMode") == "custom" {
+		native.RequestProxyURL = legacyString(s, "customProxy")
+	}
+	if legacyBool(s, "githubDownloadAcceleration") {
+		native.DownloadMirror = legacyString(s, "githubDownloadMirror")
+	}
+	if legacyString(s, "color") == "custom" {
+		native.PrimaryColor = legacyString(s, "primaryColor")
+		native.SecondaryColor = legacyString(s, "secondaryColor")
+	}
+	if raw, err := json.Marshal(native); err == nil {
+		if valid, err := parseNativeSettings(string(raw)); err == nil {
+			native = valid
+		} else {
+			native = defaultNativeSettings()
+		}
+	}
+	desktop := desktopSettings{CloseToTray: !legacyBool(s, "exitOnClose"), StartMinimized: legacyString(s, "windowStartState") == "minimised", StartupDelay: int(legacyInt(s, "startupDelay")), ExcludeCapture: legacyBool(s, "contentProtection"), Frame: desktopFrame{Width: float64(legacyInt(s, "width")), Height: float64(legacyInt(s, "height"))}}
+	if raw, err := json.Marshal(desktop); err == nil {
+		if valid, err := parseDesktopSettings(string(raw)); err == nil {
+			desktop = valid
+		} else {
+			desktop = desktopSettings{}
+		}
+	}
+	connection := connectionSettings{StartCore: legacyBool(s, "autoStartKernel"), KeepCore: !legacyBool(s, "closeKernelOnExit"), RestartOnProfileChange: legacyBool(s, "autoRestartKernel"), SystemProxy: legacyBool(s, "autoSetSystemProxy"), ProxyKind: "mixed", ProxyBypass: legacyString(s, "proxyBypassList")}
+	launch := coreLaunchSettings{Channel: "stable", CPU: "compatible"}
+	if kernel, ok := s["kernel"].(map[string]any); ok {
+		branch := legacyString(kernel, "branch")
+		if branch == "alpha" {
+			launch.Channel = "alpha"
+		} else {
+			branch = "main"
+		}
+		if values, ok := kernel[branch].(map[string]any); ok {
+			launch.Args = legacyStringList(values["args"])
+			if env, ok := values["env"].(map[string]any); ok {
+				launch.Env = make(map[string]string)
+				for key, value := range env {
+					launch.Env[key] = fmt.Sprint(value)
+				}
+			}
+		}
+	}
+	if raw, err := json.Marshal(launch); err == nil {
+		if valid, err := parseCoreLaunchSettings(string(raw)); err == nil {
+			launch = valid
+		} else {
+			launch = coreLaunchSettings{Channel: "stable", CPU: "compatible"}
+		}
+	}
+	return native, desktop, connection, launch
+}
+
 func replaceOwnedManifests(files map[string]any) error {
+	pluginManifestMu.Lock()
+	defer pluginManifestMu.Unlock()
 	paths := make([]string, 0, len(files))
 	old := make(map[string][]byte)
 	for path := range files {
@@ -585,7 +873,238 @@ func mergeLegacyMaps(destination, source map[string]any) {
 	}
 }
 
+func legacyStringList(value any) []string {
+	var result []string
+	if list, ok := value.([]string); ok {
+		return append(result, list...)
+	}
+	for _, value := range func() []any { list, _ := value.([]any); return list }() {
+		if text, ok := value.(string); ok {
+			result = append(result, text)
+		}
+	}
+	return result
+}
+
+func (plan legacyMigrationPlan) ruleNameForLegacyID(id string) string {
+	var rows []map[string]any
+	if yaml.Unmarshal(plan.Original["rulesets.yaml"], &rows) != nil {
+		return ""
+	}
+	for _, row := range rows {
+		if legacyString(row, "id") == id || legacyString(row, "name") == id {
+			return legacyString(row, "name")
+		}
+	}
+	return ""
+}
+
+func (plan *legacyMigrationPlan) ensureAsset(path string) error {
+	path = filepath.Clean(path)
+	if plan.Assets == nil {
+		plan.Assets = make(map[string][]byte)
+	}
+	if plan.AssetDirectories == nil {
+		plan.AssetDirectories = make(map[string]bool)
+	}
+	if _, exists := plan.Assets[path]; exists {
+		return nil
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return errors.New("配置引用的本地缓存或证书缺失，未进行有损迁移")
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("配置引用软链接，需要先导出完整配置")
+	}
+	if info.IsDir() {
+		plan.AssetDirectories[path] = true
+		return filepath.WalkDir(path, func(candidate string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if candidate == path {
+				return nil
+			}
+			if entry.Type()&os.ModeSymlink != 0 {
+				return errors.New("静态资源目录含软链接")
+			}
+			if entry.IsDir() {
+				plan.AssetDirectories[candidate] = true
+				return nil
+			}
+			return plan.ensureAsset(candidate)
+		})
+	}
+	if !info.Mode().IsRegular() || info.Size() > backupFileLimit {
+		return errors.New("配置引用文件不是普通文件或超过64MiB")
+	}
+	var total int64
+	for _, data := range plan.Assets {
+		total += int64(len(data))
+	}
+	if int64(info.Size()) > backupTotalLimit-total || len(plan.Assets) >= backupEntryLimit {
+		return errors.New("迁移缓存超过规模限制")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, backupFileLimit+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > backupFileLimit {
+		return errors.New("迁移缓存读取超过64MiB")
+	}
+	plan.Assets[path] = data
+	return nil
+}
+
+func legacyConfigAssetPath(key, value, origin string) (string, bool) {
+	if value == "" || strings.Contains(value, "\n") || strings.Contains(value, "-----BEGIN") {
+		return "", false
+	}
+	if strings.Contains(value, "://") {
+		return "", false
+	}
+	if key == "path" && strings.HasPrefix(value, "/") && !filepath.IsAbs(value) {
+		return "", false
+	}
+	if origin == "" {
+		return "", false
+	}
+	if filepath.IsAbs(value) {
+		return filepath.Clean(value), true
+	}
+	return filepath.Join(origin, filepath.FromSlash(value)), true
+}
+
+func walkLegacyAssetPaths(value any, origin string, visit func(string, string) (string, error)) error {
+	switch node := value.(type) {
+	case map[string]any:
+		for key, child := range node {
+			if text, ok := child.(string); ok && (key == "path" || key == "certificate" || key == "private-key" || key == "external-ui") {
+				if key == "path" {
+					kind, _ := node["type"].(string)
+					if kind != "file" && kind != "http" && kind != "inline" && node["behavior"] == nil {
+						continue
+					}
+				}
+				if source, ok := legacyConfigAssetPath(key, text, origin); ok {
+					replacement, err := visit(key, source)
+					if err != nil {
+						return err
+					}
+					node[key] = replacement
+				}
+			} else if err := walkLegacyAssetPaths(child, origin, visit); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for _, child := range node {
+			if err := walkLegacyAssetPaths(child, origin, visit); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (plan *legacyMigrationPlan) collectProfileAssets(data []byte, origin string) error {
+	if len(data) == 0 {
+		return nil
+	}
+	var config map[string]any
+	if err := yaml.Unmarshal(data, &config); err != nil {
+		return err
+	}
+	return walkLegacyAssetPaths(config, origin, func(key, path string) (string, error) {
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) && key == "path" {
+			return path, nil
+		}
+		if err := plan.ensureAsset(path); err != nil {
+			return "", err
+		}
+		return path, nil
+	})
+}
+
+func (plan legacyMigrationPlan) assetDestination(source, directory string) string {
+	digest := sha256.Sum256([]byte(filepath.Clean(source)))
+	ext := filepath.Ext(source)
+	if len(ext) > 20 {
+		ext = ""
+	}
+	if plan.AssetDirectories[source] {
+		ext = ""
+	}
+	return filepath.Join(directory, "assets", fmt.Sprintf("%x%s", digest[:16], ext))
+}
+
+func (plan legacyMigrationPlan) relocateProfileAssets(data []byte, origin, directory string) ([]byte, error) {
+	var config map[string]any
+	if err := yaml.Unmarshal(data, &config); err != nil {
+		return nil, err
+	}
+	changed := false
+	err := walkLegacyAssetPaths(config, origin, func(_ string, source string) (string, error) {
+		destination := plan.assetDestination(source, directory)
+		if payload, ok := plan.Assets[source]; ok {
+			if err := os.MkdirAll(filepath.Dir(destination), 0700); err != nil {
+				return "", err
+			}
+			if err := writeNewOrMatchingFile(destination, payload); err != nil {
+				return "", err
+			}
+		} else if plan.AssetDirectories[source] {
+			if err := os.MkdirAll(destination, 0700); err != nil {
+				return "", err
+			}
+			for candidate, payload := range plan.Assets {
+				if pathInside(source, candidate) {
+					relative, err := filepath.Rel(source, candidate)
+					if err != nil {
+						return "", err
+					}
+					target := filepath.Join(destination, relative)
+					if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+						return "", err
+					}
+					if err := writeNewOrMatchingFile(target, payload); err != nil {
+						return "", err
+					}
+				}
+			}
+		} else {
+			if _, err := os.Stat(source); err == nil {
+				return "", errors.New("预览后新增引用文件，请重新预览")
+			}
+		}
+		changed = true
+		return destination, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !changed {
+		return append([]byte(nil), data...), nil
+	}
+	return yaml.Marshal(config)
+}
+
 func generateLegacyGUIProfile(base string, row map[string]any, original map[string][]byte) ([]byte, error) {
+	clone, err := yaml.Marshal(row)
+	if err != nil {
+		return nil, err
+	}
+	var independent map[string]any
+	if err := yaml.Unmarshal(clone, &independent); err != nil {
+		return nil, err
+	}
+	row = independent
 	config := make(map[string]any)
 	for _, field := range []string{"generalConfig", "advancedConfig"} {
 		if values, ok := row[field].(map[string]any); ok {
@@ -597,6 +1116,16 @@ func generateLegacyGUIProfile(base string, row map[string]any, original map[stri
 			copy := make(map[string]any)
 			mergeLegacyMaps(copy, values)
 			config[target] = copy
+		}
+	}
+	if tun, ok := config["tun"].(map[string]any); ok {
+		for _, key := range []string{"route-address", "route-exclude-address"} {
+			if values, ok := tun[key].([]any); ok && len(values) == 0 {
+				delete(tun, key)
+			}
+		}
+		if tun["dns-mode"] == "" {
+			delete(tun, "dns-mode")
 		}
 	}
 	if dns, ok := config["dns"].(map[string]any); ok {
@@ -669,6 +1198,7 @@ func generateLegacyGUIProfile(base string, row map[string]any, original map[stri
 	generatedGroups := []map[string]any{}
 	proxies := []map[string]any{}
 	nodeNames := make(map[string]bool)
+	nodePayloads := make(map[string][]map[string]any)
 	for _, group := range groups {
 		generated := make(map[string]any)
 		for key, value := range group {
@@ -683,16 +1213,21 @@ func generateLegacyGUIProfile(base string, row map[string]any, original map[stri
 				name = target
 			} else if sub := subByID[legacyString(reference, "type")]; sub != nil {
 				path := legacyPath(base, legacyString(sub, "path"))
-				data, err := readProfileBytes(path)
-				if err != nil {
-					return nil, errors.New("策略组引用的节点缓存缺失")
-				}
-				var payload map[string]any
-				if err := yaml.Unmarshal(data, &payload); err != nil {
-					return nil, errors.New("节点缓存无效")
+				cached, loaded := nodePayloads[path]
+				if !loaded {
+					data, err := readProfileBytes(path)
+					if err != nil {
+						return nil, errors.New("策略组引用的节点缓存缺失")
+					}
+					var payload map[string]any
+					if err := yaml.Unmarshal(data, &payload); err != nil {
+						return nil, errors.New("节点缓存无效")
+					}
+					cached = legacyRows(payload["proxies"])
+					nodePayloads[path] = cached
 				}
 				found := false
-				for _, proxy := range legacyRows(payload["proxies"]) {
+				for _, proxy := range cached {
 					if legacyString(proxy, "name") == name {
 						found = true
 						if !nodeNames[name] {
@@ -713,6 +1248,9 @@ func generateLegacyGUIProfile(base string, row map[string]any, original map[stri
 		if len(names) != 0 {
 			generated["proxies"] = names
 		}
+		if uses, ok := generated["use"].([]any); ok && len(uses) == 0 {
+			delete(generated, "use")
+		}
 		uses, _ := group["use"].([]any)
 		for _, value := range uses {
 			id, _ := value.(string)
@@ -730,6 +1268,29 @@ func generateLegacyGUIProfile(base string, row map[string]any, original map[stri
 			proxyProviders[id] = map[string]any{"type": "file", "path": path}
 		}
 		generatedGroups = append(generatedGroups, generated)
+	}
+	for _, group := range generatedGroups {
+		if group["name"] == "GLOBAL" {
+			names, ok := group["proxies"].([]string)
+			if ok {
+				indices := make(map[string]int)
+				for i, g := range generatedGroups {
+					indices[legacyString(g, "name")] = i
+				}
+				sort.SliceStable(names, func(i, j int) bool {
+					left, leftOk := indices[names[i]]
+					right, rightOk := indices[names[j]]
+					if !leftOk {
+						left = -1
+					}
+					if !rightOk {
+						right = -1
+					}
+					return left < right
+				})
+				group["proxies"] = names
+			}
+		}
 	}
 	appendRuleProvider := func(id string) (string, error) {
 		set := setByID[id]
@@ -751,6 +1312,9 @@ func generateLegacyGUIProfile(base string, row map[string]any, original map[stri
 	for _, rule := range legacyRows(row["rulesConfig"]) {
 		kind := legacyString(rule, "type")
 		if !legacyBool(rule, "enable") || kind == "InsertionPoint" {
+			continue
+		}
+		if (kind == "GEOIP" || kind == "GEOSITE") && config["geodata-mode"] != true {
 			continue
 		}
 		if kind == "inline" {
@@ -797,7 +1361,7 @@ func generateLegacyGUIProfile(base string, row map[string]any, original map[stri
 			text += "," + payload
 		}
 		text += "," + policy
-		if legacyBool(rule, "no-resolve") {
+		if legacyBool(rule, "no-resolve") && (kind == "GEOIP" || kind == "IP-CIDR" || kind == "IP-CIDR6" || kind == "SCRIPT" || kind == "RULE-SET" || kind == "IP-ASN") {
 			text += ",no-resolve"
 		}
 		rules = append(rules, text)

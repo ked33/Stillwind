@@ -212,7 +212,13 @@ func fetchProfile(ctx context.Context, source, script, subscribeScript string, o
 		}
 		data = converted
 	}
-	ctx = withPluginHookMetadata(ctx, map[string]any{"url": source, "path": path, "type": "Mihomo", "subscription": remote})
+	metadata := map[string]any{"url": source, "path": path, "type": "Mihomo", "subscription": remote}
+	if supplied, ok := ctx.Value(pluginHookMetadataKey{}).(map[string]any); ok {
+		for key, value := range supplied {
+			metadata[key] = value
+		}
+	}
+	ctx = withPluginHookMetadata(ctx, metadata)
 	store, err := openPluginLibrary()
 	if err != nil {
 		return "", err

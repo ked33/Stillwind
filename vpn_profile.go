@@ -23,10 +23,12 @@ var androidServiceOwnedTUNFields = map[string]struct{}{
 }
 
 type androidTUNOptions struct {
-	IPv6 bool
-	MTU  int
+	ProxyHost    string
+	ProxyPort    int
+	IPv6         bool
+	MTU          int
 	OnlyPackages bool
-	Packages []string
+	Packages     []string
 }
 
 var androidPackageName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$`)
@@ -44,8 +46,8 @@ func readAndroidTUNOptions(document *yaml.Node) (androidTUNOptions, error) {
 	}
 	settings := struct {
 		IPv6 bool
-		TUN struct {
-			MTU int
+		TUN  struct {
+			MTU     int
 			Include []string `yaml:"include-package"`
 			Exclude []string `yaml:"exclude-package"`
 		}

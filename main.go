@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -21,9 +24,39 @@ import (
 var runVPNWorker func() bool
 
 func main() {
+	dataDirectorySet := false
 	for index, arg := range os.Args[1:] {
 		if arg == "--data-dir" && index+2 < len(os.Args) {
-			configureDataDir(os.Args[index+2])
+			dataDirectorySet = configureDataDir(os.Args[index+2])
+		}
+	}
+	for _, arg := range os.Args[1:] {
+		if arg == "--validate" {
+			if !dataDirectorySet {
+				fmt.Fprintln(os.Stderr, "--validate 需要显式 --data-dir 绝对路径")
+				os.Exit(2)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			report, err := runNativeValidation(ctx)
+			output := ""
+			for index, value := range os.Args[1:] {
+				if value == "--validation-output" && index+2 < len(os.Args) {
+					output = os.Args[index+2]
+				}
+			}
+			if output != "" {
+				if writeErr := writeNativeValidationReport(output, report); writeErr != nil {
+					fmt.Fprintln(os.Stderr, writeErr)
+					os.Exit(1)
+				}
+			}
+			encoded, _ := json.Marshal(report)
+			fmt.Println(string(encoded))
+			if err != nil || !report.Passed {
+				os.Exit(1)
+			}
+			return
 		}
 	}
 	if runVPNWorker != nil && runVPNWorker() {
@@ -111,21 +144,24 @@ func main() {
 			var kernel coreProcess
 			var dnsLease systemDNSLease
 			var desktopUI *desktopSession
+			var nativeMenus *nativePluginMenuController
+			var selectedPath atomic.Pointer[string]
+			var runtimePath atomic.Pointer[string]
+			var runningSnapshot atomic.Bool
 			var cancelOperation context.CancelFunc
 			app.Run(func() {
-				app.OnQuit(func(context.Context) {
+				app.OnQuit(func(quit context.Context) {
 					stopped.Store(true)
 					setPluginHostCallbacks(pluginHostCallbacks{})
+					setPluginCompatCallbacks(pluginCompatCallbacks{})
 					if cancelOperation != nil {
 						cancelOperation()
 					}
 					scheduler.close()
-					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-					defer cancel()
-					_ = invokePluginLifecycle(ctx, "onShutdown")
 					kernel.close()
 					_ = dnsLease.restoreOnExit()
-					_ = disposePluginRuntimes(ctx)
+					_ = invokePluginLifecycle(quit, "onShutdown")
+					_ = disposePluginRuntimes(quit)
 				})
 			})
 
@@ -165,6 +201,7 @@ func main() {
 			showProfileLibrary := func(library profileLibrary, message string, restart bool) {
 				previous, current := profile.Get(), library.current()
 				profile.Set(current)
+				selectedPath.Store(&current)
 				profileList.Set(library.summary())
 				status.Set(message)
 				if restart && runtime.GOOS == "windows" && restartOnProfileChange.Get() &&
@@ -206,25 +243,29 @@ func main() {
 				})
 			}
 			scheduler.afterSubscriptionRefresh = func() { cx.Post(showBackgroundRefresh) }
+			scheduler.afterTask = func(message string, notify bool) {
+				if stopped.Load() {
+					return
+				}
+				cx.Post(func() {
+					if notify {
+						_ = cx.ShowNotification(core.Notification{ID: "task-result", Title: "Stillwind 计划任务", Body: message}, nil)
+					}
+					taskList.Set(message)
+				})
+			}
 			changeLibrary := func(change func(context.Context, *profileLibrary) error, message string) {
 				var library profileLibrary
 				run(func(ctx context.Context) (string, error) {
 					var err error
-					libraryMu.Lock()
-					defer libraryMu.Unlock()
-					library, err = readLibrary()
-					if err != nil {
-						return "", err
-					}
 					if change != nil {
-						if err := change(ctx, &library); err != nil {
-							return "", err
-						}
-						if err := library.save(); err != nil {
-							return "", err
-						}
+						library, err = mutateProfileLibrary(ctx, change)
+					} else {
+						libraryMu.Lock()
+						library, err = readLibrary()
+						libraryMu.Unlock()
 					}
-					return message, nil
+					return message, err
 				}, func(message string) {
 					showProfileLibrary(library, message, change != nil)
 				})
@@ -264,6 +305,12 @@ func main() {
 					return store.summary(), nil
 				}, func(summary string) {
 					pluginList.Set(summary)
+					if nativeMenus != nil {
+						nativeMenus.refresh()
+						if desktopUI != nil {
+							desktopUI.menu()
+						}
+					}
 					status.Set("插件列表已刷新")
 				})
 			}
@@ -413,6 +460,8 @@ func main() {
 				}()
 			}
 			clearActiveCore := func(message string) {
+				runningSnapshot.Store(false)
+				runtimePath.Store(nil)
 				if runtime.GOOS == "windows" {
 					go func() {
 						ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -464,6 +513,8 @@ func main() {
 						return
 					}
 					activePath = path
+					runningSnapshot.Store(true)
+					runtimePath.Store(&path)
 					activeExit = exit
 					activeTUN = forceTUN
 					desktopUI.setCoreState(true)
@@ -545,6 +596,12 @@ func main() {
 				}, clearActiveCore)
 			}
 			desktopUI = installDesktop(app, cx, desktopActions{
+				TransformMenu: func(items []core.MenuItem, tray map[string]any) []core.MenuItem {
+					if nativeMenus != nil {
+						return nativeMenus.trayMenu(items, tray)
+					}
+					return items
+				},
 				Start: func() { startSelectedCore(false) }, Stop: stopSelectedCore, Restart: restartWindowsCore, TUN: func() { startSelectedCore(true) },
 				ToggleProxy: func() {
 					kind, bypass := systemProxyKind.Get(), systemProxyBypass.Get()
@@ -602,17 +659,178 @@ func main() {
 					desktopUI.showWindow()
 				}
 			})
+			nativeMenus = installNativePluginMenus(app, cx, status, run, func(scope string) []any {
+				path := profile.Get()
+				switch scope {
+				case "profiles", "subscribes":
+					return []any{map[string]any{"id": profileNumber.Get(), "path": path, "name": profileName.Get(), "url": source.Get()}}
+				case "rulesets":
+					return []any{map[string]any{"name": ruleName.Get(), "url": ruleURL.Get()}}
+				case "plugins":
+					return []any{map[string]any{"number": pluginNumber.Get()}}
+				case "scheduledtasks":
+					return []any{map[string]any{"number": taskNumber.Get()}}
+				case "connections":
+					return []any{map[string]any{"id": connectionID.Get(), "details": detail.Get()}}
+				}
+				return nil
+			}, func(tray map[string]any) {
+				if desktopUI != nil {
+					if text, ok := tray["tooltip"].(string); ok {
+						desktopUI.tray.SetTooltip(text)
+					}
+				}
+			})
+			if desktopUI != nil {
+				desktopUI.menu()
+			}
+			setPluginCompatCallbacks(pluginCompatCallbacks{
+				Environment: func() (map[string]any, error) {
+					return map[string]any{"appVersion": appVersion, "revision": appRevision, "vpn": runningSnapshot.Load()}, nil
+				},
+				GetSystemProxy: currentSystemProxy, GetSystemProxyBypass: currentSystemProxyBypass,
+				SetSystemProxy: func(ctx context.Context, on bool, server, kind, bypass string, services []string) error {
+					return applyApplicationSystemProxy(ctx, &kernel, on, server, kind, bypass, services)
+				},
+				SetSystemDNS: func(ctx context.Context, servers string, services []string) error {
+					return applyApplicationDNS(ctx, &dnsLease, servers, services)
+				},
+				ControllerPath: func() string {
+					if runtime.GOOS == "windows" {
+						return kernel.controllerProfile()
+					}
+					if path := runtimePath.Load(); path != nil {
+						return *path
+					}
+					if path := selectedPath.Load(); path != nil {
+						return *path
+					}
+					return ""
+				},
+				KernelState: func() (map[string]any, error) {
+					path := ""
+					if value := runtimePath.Load(); value != nil {
+						path = *value
+					}
+					return map[string]any{"running": runningSnapshot.Load(), "profile": path}, nil
+				},
+				KernelAction: func(ctx context.Context, action string, arg any) (any, error) {
+					if runtime.GOOS == "android" {
+						method := "stillwind.vpn.start"
+						if action == "stopCore" {
+							method = "stillwind.vpn.stop"
+						} else if action == "restartCore" {
+							method = "stillwind.vpn.restart"
+						}
+						if action != "startCore" && action != "stopCore" && action != "restartCore" {
+							return nil, errors.New("未知核心操作")
+						}
+						return callNativeHost(ctx, cx, method, nil)
+					}
+					if action == "stopCore" {
+						err := kernel.stop()
+						if err == nil {
+							cx.Post(func() { clearActiveCore("插件已停止核心") })
+						}
+						return nil, err
+					}
+					if action != "startCore" && action != "restartCore" {
+						return nil, errors.New("未知核心操作")
+					}
+					if action == "restartCore" {
+						if err := kernel.stop(); err != nil {
+							return nil, err
+						}
+					}
+					libraryMu.Lock()
+					library, err := readLibrary()
+					libraryMu.Unlock()
+					if err != nil {
+						return nil, err
+					}
+					path := library.current()
+					settings, err := readConnectionSettings()
+					if err != nil {
+						return nil, err
+					}
+					message, err := startWindowsCore(ctx, path, settings.ForceTUN, settings.SystemProxy, settings.ProxyKind, settings.ProxyBypass, func(message string) { cx.Post(func() { clearActiveCore(message) }) })
+					if err != nil {
+						return nil, err
+					}
+					cx.Post(func() {
+						activePath = path
+						runningProfile.Set(filepath.Base(path))
+						activeController = sync.OnceValues(func() (controller, error) { return kernel.runningController() })
+						runningSnapshot.Store(true)
+						runtimePath.Store(&path)
+						desktopUI.setCoreState(true)
+						status.Set(message)
+						emitPluginEvent("onCoreStarted")
+					})
+					return message, nil
+				},
+				AppAction: func(ctx context.Context, action string, arg any) (any, error) {
+					switch action {
+					case "ExitApp":
+						cx.Post(func() { app.Quit() })
+					case "UpdateTray", "UpdateTrayMenus", "UpdateTrayAndMenus":
+						encoded, _ := json.Marshal(arg)
+						var args []json.RawMessage
+						if json.Unmarshal(encoded, &args) != nil {
+							return nil, errors.New("托盘参数必须是数组")
+						}
+						var tray map[string]any
+						var rows []map[string]any
+						if action != "UpdateTrayMenus" {
+							if len(args) == 0 || json.Unmarshal(args[0], &tray) != nil {
+								return nil, errors.New("托盘参数无效")
+							}
+						}
+						if action != "UpdateTray" {
+							index := 0
+							if action == "UpdateTrayAndMenus" {
+								index = 1
+							}
+							if len(args) <= index || json.Unmarshal(args[index], &rows) != nil {
+								return nil, errors.New("托盘菜单参数无效")
+							}
+						}
+						cx.Post(func() {
+							if desktopUI != nil {
+								if title, ok := tray["title"].(string); ok {
+									desktopUI.tray.SetTooltip(title)
+								}
+								if tooltip, ok := tray["tooltip"].(string); ok {
+									desktopUI.tray.SetTooltip(tooltip)
+								}
+								if icon, ok := tray["icon"].(string); ok {
+									if bytes, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(icon, "data:image/png;base64,")); err == nil && len(bytes) <= 1048576 {
+										desktopUI.tray.SetIcon(bytes, false)
+									}
+								}
+								if rows != nil {
+									nativeMenus.setDirect(rows)
+								}
+								desktopUI.menu()
+							}
+						})
+					default:
+						return nil, errors.New("未知应用操作")
+					}
+					return nil, nil
+				},
+			})
 			cx.Post(func() {
 				var library profileLibrary
 				var settings connectionSettings
 				var settingsErr error
-				run(func(context.Context) (string, error) {
+				run(func(ctx context.Context) (string, error) {
 					libraryMu.Lock()
-					defer libraryMu.Unlock()
 					var err error
 					library, err = readLibrary()
+					libraryMu.Unlock()
 					if err == nil {
-						err = invokePluginLifecycle(context.Background(), "onStartup")
+						err = invokePluginLifecycle(ctx, "onStartup")
 					}
 					if runtime.GOOS == "windows" {
 						settings, settingsErr = readConnectionSettings()
@@ -620,6 +838,8 @@ func main() {
 					return "请选择或导入配置", err
 				}, func(message string) {
 					profile.Set(library.current())
+					path := library.current()
+					selectedPath.Store(&path)
 					profileList.Set(library.summary())
 					if settingsErr != nil {
 						status.Set("无法读取启动设置：" + settingsErr.Error())
@@ -682,6 +902,8 @@ func main() {
 							default:
 								resetMonitor()
 								activeController = sync.OnceValues(func() (controller, error) { return loadController(path) })
+								runningSnapshot.Store(true)
+								runtimePath.Store(&path)
 								runningProfile.Set(filepath.Base(path))
 								groups.Set("")
 								connections.Set("")
@@ -778,6 +1000,7 @@ func main() {
 						Placeholder: "YAML 文件路径或订阅 URL", Value: source.Get,
 						OnChange: source.Set,
 						Style:    core.Style{Padding: core.All(8)},
+						TestID:   "profile-source",
 					},
 					core.Input{
 						Placeholder: "可选 onGenerate JavaScript 文件路径", Value: script.Get,
@@ -1031,6 +1254,7 @@ func main() {
 							})
 						})
 					}),
+					core.Text{Content: "连接与控制器", TestID: "section:controller"},
 					action("启动核心", func() { startSelectedCore(false) }),
 					action("停止核心", func() {
 						if runtime.GOOS == "android" {
@@ -1272,6 +1496,7 @@ func main() {
 							status.Set(message)
 						})
 					}),
+					core.Text{Content: "计划任务", TestID: "section:tasks"},
 					input("本地任务 JavaScript 文件路径", taskScript),
 					action("运行 JavaScript 任务", func() {
 						path := taskScript.Get()
@@ -1327,6 +1552,7 @@ func main() {
 							return changeTaskNumber(tasks, number, true)
 						})
 					}),
+					core.Text{Content: "规则集", TestID: "section:rules"},
 					input("规则集中心搜索", catalogQuery),
 					action("更新规则集中心索引", func() { run(refreshRuleCatalog, catalogOutput.Set) }),
 					action("搜索已缓存的规则集中心索引", func() {
@@ -1421,6 +1647,7 @@ func main() {
 						}, "已生成并选中配置副本")
 					}),
 					core.Text{ContentFunc: ruleList.Get, Style: core.Style{}},
+					core.Text{Content: "插件", TestID: "section:plugins"},
 					input("插件 JavaScript 路径或 URL", pluginPath),
 					input("插件中心 HTTPS 索引地址", pluginCatalogSource),
 					action("更新指定插件源", func() {
@@ -1509,6 +1736,7 @@ func main() {
 			}
 			if runtime.GOOS == "windows" {
 				page.Children = append(page.Children,
+					core.Text{Content: "Windows 设置与日志", TestID: "section:windows"},
 					action("用选中的配置重启 Windows 核心", restartWindowsCore),
 					input("运行时 Windows TUN 网卡名称", tunDevice),
 					input("运行时 Windows TUN 堆栈（system / gvisor / mixed）", tunStack),
@@ -1609,6 +1837,7 @@ func main() {
 				}
 				page.Children = append(page.Children,
 					input("应用包名，用空格或英文逗号分隔", packages),
+					core.Text{Content: "Android VPN", TestID: "section:android-vpn"},
 					action("生成仅允许这些应用的配置副本", func() { savePackages("include-package") }),
 					action("生成排除这些应用的配置副本", func() { savePackages("exclude-package") }),
 					action("生成清除应用名单的配置副本", func() { savePackages("") }),
@@ -1664,18 +1893,60 @@ func main() {
 					})
 				}))
 			}
-			appendNativePages(&page, nativePageActions{App: app, View: cx, Kernel: &kernel, Scheduler: &scheduler, Desktop: desktopUI, DNS: &dnsLease, Status: status, PluginNumber: pluginNumber, CatalogSource: pluginCatalogSource, CatalogID: pluginCatalogID, Running: func() bool { return runningProfile.Get() != "" }, Cancel: func() {
+			reloadData := func() {
+				var library profileLibrary
+				var plugins, tasks, rules string
+				run(func(context.Context) (string, error) {
+					libraryMu.Lock()
+					var err error
+					library, err = readLibrary()
+					libraryMu.Unlock()
+					if err != nil {
+						return "", err
+					}
+					store, err := openPluginLibrary()
+					if err != nil {
+						return "", err
+					}
+					plugins = store.summary()
+					tasks, err = scheduler.change(nil)
+					if err != nil {
+						return "", err
+					}
+					rules, err = updateRuleSets(nil)
+					return "数据列表已重新加载", err
+				}, func(message string) {
+					showProfileLibrary(library, message, false)
+					pluginList.Set(plugins)
+					taskList.Set(tasks)
+					ruleList.Set(rules)
+					nativeMenus.refresh()
+				})
+			}
+			pageActions := nativePageActions{App: app, View: cx, Kernel: &kernel, Scheduler: &scheduler, Desktop: desktopUI, DNS: &dnsLease, Status: status, PluginNumber: pluginNumber, CatalogSource: pluginCatalogSource, CatalogID: pluginCatalogID, Profile: profile.Get, ReloadData: reloadData, Running: func() bool { return runningProfile.Get() != "" }, Cancel: func() {
 				if cancelOperation != nil {
 					cancelOperation()
 				}
-			}, Run: run, ChangeLibrary: changeLibrary, ChangePlugins: changePlugins})
+			}, Run: run, ChangeLibrary: changeLibrary, ChangePlugins: changePlugins}
+			appendNativePages(&page, pageActions)
+			appendScopedAutomation(&page, pageActions)
+			appendAndroidFiles(&page, pageActions)
+			appendAndroidAppSelector(&page, cx, status, func() bool { return runningProfile.Get() != "" }, func() {
+				cx.CallHost("stillwind.vpn.restart", nil, func(_ any, err error) {
+					if err != nil {
+						status.Set(err.Error())
+					} else {
+						status.Set("正在应用新名单并重启 VPN")
+					}
+				})
+			})
 			if nativeErr != nil {
 				status.Set("无法读取原生设置：" + nativeErr.Error())
 			}
 			return core.View{
 				StyleFunc: func() core.Style { return core.Style{FlexGrow: 1, Background: cx.Palette().Background} },
 				Children: []core.Node{core.Stack{Style: core.Style{FlexGrow: 1}, Children: []core.Node{
-					core.Scroll{Style: core.Style{FlexGrow: 1}, Children: []core.Node{page}},
+					buildWorkspaceNavigation(cx, page, nativeMenus),
 					pluginUI,
 					core.Text{
 						ContentFunc: status.Get, Role: core.RoleStatus, MaxLines: 3,

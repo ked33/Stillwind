@@ -43,6 +43,8 @@ type installedPlugin struct {
 	Menus         map[string]string
 	Context       map[string]map[string]string
 	Status        int
+	CatalogSource string
+	ModuleBase    string
 }
 
 func (plugin installedPlugin) configurationValues() map[string]any {
@@ -179,7 +181,8 @@ func (store *pluginLibrary) installWithCatalog(ctx context.Context, path, name s
 	if len(store.plugins) >= 100 {
 		return errors.New("已安装插件达 100 个")
 	}
-	data, filename, err := readPluginSource(ctx, path)
+	moduleBase := path
+	data, filename, err := readPluginSource(ctx, path, func(final string) { moduleBase = final })
 	if err != nil {
 		return err
 	}
@@ -204,6 +207,7 @@ func (store *pluginLibrary) installWithCatalog(ctx context.Context, path, name s
 		return err
 	}
 	plugin := installedPlugin{Name: name, File: filepath.Base(output.Name()), Source: path, Version: entry.Version, CatalogID: entry.ID, CatalogHash: entry.Hash, Description: entry.Description, Tags: entry.Tags, Configuration: entry.Configuration, Menus: entry.Menus, Context: entry.Context}
+	plugin.ModuleBase = moduleBase
 	plugin.applyCatalogTriggers(entry.Triggers)
 	if _, err := store.invokePlugin(ctx, &plugin, "onInstall", []any{}, true); err != nil {
 		os.Remove(output.Name())
@@ -366,7 +370,7 @@ func pluginIndex(number string, count int) (int, error) {
 	return index - 1, nil
 }
 
-func readPluginSource(ctx context.Context, source string) ([]byte, string, error) {
+func readPluginSource(ctx context.Context, source string, captureBase ...func(string)) ([]byte, string, error) {
 	link, err := url.Parse(source)
 	var reader io.ReadCloser
 	var name string
@@ -384,6 +388,9 @@ func readPluginSource(ctx context.Context, source string) ([]byte, string, error
 			return nil, "", fmt.Errorf("插件服务器返回 HTTP %d", resp.StatusCode)
 		}
 		reader, name = resp.Body, filepath.Base(link.Path)
+		for _, capture := range captureBase {
+			capture(resp.Request.URL.String())
+		}
 	} else {
 		if !filepath.IsAbs(source) {
 			return nil, "", errors.New("请输入 JavaScript 文件的绝对路径或 HTTP(S) URL")
@@ -393,6 +400,9 @@ func readPluginSource(ctx context.Context, source string) ([]byte, string, error
 			return nil, "", err
 		}
 		reader, name = file, filepath.Base(source)
+		for _, capture := range captureBase {
+			capture(source)
+		}
 	}
 	defer reader.Close()
 	data, err := io.ReadAll(io.LimitReader(reader, maxScriptBytes+1))
@@ -423,7 +433,8 @@ func (store pluginLibrary) refreshPlugin(ctx context.Context, plugin installedPl
 	if plugin.Source == "" {
 		return errors.New("此插件未登记更新来源，请重新安装")
 	}
-	data, _, err := readPluginSource(ctx, plugin.Source)
+	moduleBase := plugin.Source
+	data, _, err := readPluginSource(ctx, plugin.Source, func(final string) { moduleBase = final })
 	if err != nil {
 		return err
 	}
@@ -447,7 +458,17 @@ func (store pluginLibrary) refreshPlugin(ctx context.Context, plugin installedPl
 		return err
 	}
 	defer forgetPluginRuntime(path)
-	return os.Rename(file.Name(), path)
+	if err := os.Rename(file.Name(), path); err != nil {
+		return err
+	}
+	return store.commitManifest(func(fresh []installedPlugin) ([]installedPlugin, error) {
+		index, err := findPluginFile(fresh, plugin.File)
+		if err != nil {
+			return nil, err
+		}
+		fresh[index].ModuleBase = moduleBase
+		return fresh, nil
+	})
 }
 
 func (store pluginLibrary) refreshAll(ctx context.Context) (string, error) {
@@ -991,7 +1012,18 @@ func (store *pluginLibrary) installCatalogPlugin(ctx context.Context, source, id
 				return errors.New("此插件已安装")
 			}
 		}
-		return store.installWithCatalog(ctx, item.URL, item.Name, item)
+		if err := store.installWithCatalog(ctx, item.URL, item.Name, item); err != nil {
+			return err
+		}
+		return store.commitManifest(func(fresh []installedPlugin) ([]installedPlugin, error) {
+			for index := range fresh {
+				if fresh[index].CatalogID == item.ID {
+					fresh[index].CatalogSource = source
+					return fresh, nil
+				}
+			}
+			return nil, errors.New("安装的插件已移除")
+		})
 	}
 	return errors.New("未在所选插件源找到此条目")
 }
@@ -1016,7 +1048,8 @@ func (store *pluginLibrary) updateCatalogPlugin(ctx context.Context, source, id 
 		if plugin.CatalogID != selected.ID {
 			continue
 		}
-		data, _, err := readPluginSource(ctx, selected.URL)
+		moduleBase := selected.URL
+		data, _, err := readPluginSource(ctx, selected.URL, func(final string) { moduleBase = final })
 		if err != nil {
 			return err
 		}
@@ -1051,6 +1084,8 @@ func (store *pluginLibrary) updateCatalogPlugin(ctx context.Context, source, id 
 			fresh[index].Name, fresh[index].Version, fresh[index].Source, fresh[index].CatalogHash = selected.Name, selected.Version, selected.URL, selected.Hash
 			fresh[index].Description, fresh[index].Tags, fresh[index].Configuration = selected.Description, selected.Tags, selected.Configuration
 			fresh[index].Menus, fresh[index].Context = selected.Menus, selected.Context
+			fresh[index].CatalogSource = source
+			fresh[index].ModuleBase = moduleBase
 			return fresh, nil
 		}); err != nil {
 			*plugin = oldPlugin

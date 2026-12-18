@@ -60,6 +60,15 @@ func TestVPNTransportReceivesDescriptor(t *testing.T) {
 			finished <- fmt.Errorf("unexpected package frame %v", name)
 			return
 		}
+		var proxy [3]byte
+		if _, err := io.ReadFull(peer, proxy[:]); err != nil {
+			finished <- err
+			return
+		}
+		if proxy != [3]byte{} {
+			finished <- fmt.Errorf("unexpected HTTP proxy frame %v", proxy)
+			return
+		}
 		_, _, err = peer.WriteMsgUnix([]byte{'T'}, unix.UnixRights(int(device.Fd())), nil)
 		finished <- err
 	}()

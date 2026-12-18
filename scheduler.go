@@ -17,6 +17,14 @@ import (
 )
 
 type scheduledTask struct {
+	RunPlugins           bool
+	ID                   string
+	Name                 string
+	Notify               bool
+	RefreshPlugins       bool
+	SubscriptionSources  []string
+	RuleSetNames         []string
+	PluginFiles          []string
 	Path                 string
 	Expression           string
 	Disabled             bool
@@ -27,6 +35,7 @@ type scheduledTask struct {
 }
 
 type taskScheduler struct {
+	afterTask                func(string, bool)
 	afterRuleSetsRefresh     func([]ruleSet)
 	afterSubscriptionRefresh func()
 	mu                       sync.Mutex
@@ -240,7 +249,18 @@ func (scheduler *taskScheduler) runTask(ctx context.Context, task scheduledTask)
 	start := time.Now()
 	var message string
 	var err error
-	if task.RefreshSubscriptions {
+	if len(task.SubscriptionSources) > 0 {
+		message, err = refreshSelectedSubscriptions(ctx, task.SubscriptionSources)
+		if err == nil && scheduler.afterSubscriptionRefresh != nil {
+			scheduler.afterSubscriptionRefresh()
+		}
+	} else if len(task.RuleSetNames) > 0 {
+		message, err = refreshSelectedRuleSets(ctx, task.RuleSetNames, scheduler.afterRuleSetsRefresh)
+	} else if task.RunPlugins {
+		message, err = runSelectedPlugins(ctx, task.PluginFiles)
+	} else if task.RefreshPlugins || len(task.PluginFiles) > 0 {
+		message, err = refreshSelectedPlugins(ctx, task.PluginFiles)
+	} else if task.RefreshSubscriptions {
 		batch, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
 		message, err = refreshSubscriptions(batch)
@@ -259,6 +279,9 @@ func (scheduler *taskScheduler) runTask(ctx context.Context, task scheduledTask)
 	result := message
 	if err != nil {
 		result = err.Error()
+	}
+	if scheduler.afterTask != nil {
+		scheduler.afterTask(task.name()+" · "+result, task.Notify)
 	}
 	record := fmt.Sprintf("%s · %s · %s · %s", start.Format(time.DateTime), task.name(), time.Since(start).Round(time.Millisecond), result)
 	scheduler.historyMu.Lock()
@@ -330,6 +353,21 @@ func moveTask(tasks []scheduledTask, number string, delta int) ([]scheduledTask,
 }
 
 func (task scheduledTask) name() string {
+	if task.RunPlugins && task.Name == "" {
+		return "执行指定插件"
+	}
+	if task.Name != "" {
+		return task.Name
+	}
+	if len(task.SubscriptionSources) > 0 {
+		return "更新指定订阅"
+	}
+	if len(task.RuleSetNames) > 0 {
+		return "更新指定规则集"
+	}
+	if task.RefreshPlugins || len(task.PluginFiles) > 0 {
+		return "更新插件"
+	}
 	if task.PluginFile != "" {
 		return task.PluginName
 	}

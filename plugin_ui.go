@@ -20,7 +20,7 @@ type pluginUIOperation struct {
 }
 
 func installPluginUI(app, cx *core.Scope, status *core.Signal[string], showWindow func()) core.Node {
-	current := core.NewSignal[*pluginUIOperation](cx, nil)
+	current := core.NewSignalFunc(cx, (*pluginUIOperation)(nil), nil)
 	var queue []*pluginUIOperation
 	present := func() {
 		if current.Get() == nil && len(queue) > 0 {
@@ -60,6 +60,61 @@ func installPluginUI(app, cx *core.Scope, status *core.Signal[string], showWindo
 			}
 		},
 		Interact: func(ctx context.Context, request pluginUIRequest) (any, error) {
+			if request.Kind == "component-update" || request.Kind == "component-close" {
+				reply := make(chan pluginUIResult, 1)
+				cx.Post(func() {
+					id, _ := request.Options["id"].(string)
+					raw := request.Options["component"]
+					var spec nativeComponentSpec
+					var err error
+					if request.Kind == "component-update" {
+						spec, err = parseNativeComponent(raw)
+						id = spec.ID
+					}
+					if err != nil {
+						reply <- pluginUIResult{err: err}
+						return
+					}
+					matched := false
+					operations := append([]*pluginUIOperation{}, queue...)
+					if operation := current.Get(); operation != nil {
+						operations = append(operations, operation)
+					}
+					for _, operation := range operations {
+						existing, _ := parseNativeComponent(operation.request.Options["component"])
+						if existing.ID != id {
+							continue
+						}
+						matched = true
+						if request.Kind == "component-update" {
+							operation.request.Options["component"] = raw
+							if current.Get() == operation {
+								current.Set(operation)
+							}
+						} else {
+							if current.Get() == operation {
+								finish(operation, map[string]any{"closed": true}, nil)
+							} else {
+								for i, item := range queue {
+									if item == operation {
+										queue = append(queue[:i], queue[i+1:]...)
+										break
+									}
+								}
+								operation.reply <- pluginUIResult{value: map[string]any{"closed": true}}
+							}
+						}
+						break
+					}
+					reply <- pluginUIResult{value: matched}
+				})
+				select {
+				case result := <-reply:
+					return result.value, result.err
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
 			operation := &pluginUIOperation{request: request, reply: make(chan pluginUIResult, 1)}
 			cx.Post(func() {
 				if len(queue) >= 8 {
@@ -127,6 +182,13 @@ func installPluginUI(app, cx *core.Scope, status *core.Signal[string], showWindo
 			return core.Stack{}
 		}
 		request := operation.request
+		if request.Kind == "component" || request.Kind == "vue" {
+			spec, err := parseNativeComponent(request.Options["component"])
+			if err != nil {
+				return core.Text{Content: err.Error(), Role: core.RoleButton, OnPress: func(core.PressEvent) { finish(operation, nil, err) }}
+			}
+			return core.Stack{Children: []core.Node{core.Text{Content: spec.Title, Style: core.Style{FontSize: 20}}, renderNativePluginComponent(scope, spec, func(value any) { finish(operation, value, nil) }), core.Text{Content: "关闭插件界面", Role: core.RoleButton, Style: core.Style{Padding: core.All(8)}, OnPress: func(core.PressEvent) { finish(operation, map[string]any{"closed": true}, nil) }}}}
+		}
 		button := func(label string, action func()) core.Node {
 			return core.Text{Content: tr(label), Role: core.RoleButton, Style: core.Style{Padding: core.All(8)}, OnPress: func(core.PressEvent) { action() }}
 		}
@@ -205,6 +267,9 @@ func installPluginUI(app, cx *core.Scope, status *core.Signal[string], showWindo
 			nodes = append(nodes, button("确定", func() { finish(operation, nil, nil) }))
 		} else if request.Kind == "single" || request.Kind == "multi" {
 			options, _ := request.Options["options"].([]any)
+			if len(options) == 0 {
+				options, _ = request.Options["items"].([]any)
+			}
 			if len(options) == 0 {
 				options, _ = request.Initial.([]any)
 			}

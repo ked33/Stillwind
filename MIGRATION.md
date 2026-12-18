@@ -17,12 +17,14 @@
 | I 桌面与设置 | 托盘、快捷键、自启动、权限、窗口记忆/全屏/置顶/防截屏、系统 DNS 租约、外观/语言包/请求设置、数据位置和备份恢复 |
 | J 更新与分发 | 核心稳定/Alpha、CPU等级、参数、校验与回滚；应用版本/下载/Windows替换/Android安装器；双端 Actions 与标签 Release |
 
-仍需单独验收的兼容边界：外部 JS 模块、Vue/DOM 自带界面、旧版专用组件与菜单的全部行为，以及所有第三方插件的 API 使用。当前原生表单、通用 YAML 字段编辑与源项目的专用编辑器不完全等价，不能据此宣称 A–J 全量移植已完成。
+本轮新增源码：本地/HTTPS ESM、动态 import、MMDB 与常用 Bridge/Stores；官方 Vue 3.5.44 原生 renderer、HTML 净化、菜单和托盘事件；专用配置编辑器和分区导航；指定资源任务、ID/顺序/引用缓存迁移；Android 应用选择黑白名单、网络/DNS跟随、通知流量、受控恢复、VPN选项、熄屏降频和系统文件选择器。仍需通过本轮 CI 与设备验收确认，浏览器 CSS/Canvas/WebView 能力属于原生平台差异。
 
-当前 Android APK 使用测试签名；固定正式签名和跨构建升级尚未验证。未扩展至 macOS、Linux、其他 Windows 架构或 Android ABI。
+Android 固定 RSA-4096 签名已私有保存并配置到 GitHub Secrets，仓库仅保留证书指纹。CI 生成正式 APK、独立 `.smoke` 包、仪器测试包和同签名更高 versionCode 升级包；跨构建升级及真实 VPN 流量待本轮设备验收。未扩展至 macOS、Linux、其他 Windows 架构或 Android ABI。
 
 本轮验证：WASM go/format、Go 语法解析、定向差异检查、Windows DNS 脚本解析和独立源码审查。本机未编译、未运行 Go 测试或实机测试。
 
 当前已验证的源码提交为 `5599f18389c0fb69db60b7bc12fbb573d0426f1c`：[Windows x64 与 Android ARM64 构建及下载](https://github.com/ked33/Stillwind/actions/runs/50268306263)。两端服务测试、Windows 应用编译和核心打包、Android VPN 描述符测试、原生库编译与 APK 打包均通过；两份产物已上传。
+
+本轮状态：代码已集成；Go/Java/PowerShell/Python 语法及工作流静态检查通过，本机未编译。Android 真机已连接（Android 12、API 31、ARM64），签名构建和新包实机验收尚未执行。Windows 旧版隔离空数据基线采样为工作集约 81.5 MiB、私有内存约 100.8 MiB，仅用于与相同场景新版本比较，不代表长期内存性能结论。
 
 首次构建 `50264999445` 的唯一失败是插件测试按原始文本匹配 emoji；改为解析 YAML 后验证节点名称和协议，兼容合法的 Unicode 转义形式，保留命名导出与 Hook 元数据的验收。

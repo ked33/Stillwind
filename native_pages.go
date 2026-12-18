@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"github.com/nsgo-dev/nsgo/core"
 	"runtime"
 	"strconv"
@@ -21,6 +22,8 @@ type nativePageActions struct {
 	Run                                    func(func(context.Context) (string, error), func(string))
 	ChangeLibrary                          func(func(context.Context, *profileLibrary) error, string)
 	ChangePlugins                          func(func(context.Context, *pluginLibrary) error)
+	Profile                                func() string
+	ReloadData                             func()
 }
 
 func appendNativePages(page *core.Stack, actions nativePageActions) {
@@ -33,6 +36,11 @@ func appendNativePages(page *core.Stack, actions nativePageActions) {
 		return core.Text{Content: tr(label), Role: core.RoleButton, Style: core.Style{Padding: core.All(8)}, OnPress: func(core.PressEvent) { action() }}
 	}
 	pluginSettings := core.NewSignal(cx, "{}")
+	pluginSource := core.NewSignal(cx, "")
+	pluginPreviewHook := core.NewSignal(cx, "onRun")
+	pluginPreviewArguments := core.NewSignal(cx, "[]")
+	pluginPreviewOutput := core.NewSignal(cx, "")
+	var loadedPluginFile string
 	legacyPath := core.NewSignal(cx, "")
 	legacyOutput := core.NewSignal(cx, "")
 	backupPath := core.NewSignal(cx, "")
@@ -44,6 +52,7 @@ func appendNativePages(page *core.Stack, actions nativePageActions) {
 	var legacyPlan legacyMigrationPlan
 	var previewedPath string
 	page.Children = append(page.Children,
+		core.Text{Content: "插件扩展", TestID: "section:plugin-extensions"},
 		input("插件设置 JSON", pluginSettings),
 		button("读取指定插件设置", func() {
 			number := actions.PluginNumber.Get()
@@ -92,6 +101,64 @@ func appendNativePages(page *core.Stack, actions nativePageActions) {
 				}, "已创建分享链接配置")
 			})
 		}),
+		core.Text{Content: "插件源码与钩子预览", TestID: "section:plugin-editor", Style: core.Style{FontSize: 20}},
+		button("读取选中插件源码", func() {
+			number := actions.PluginNumber.Get()
+			var file string
+			run(func(context.Context) (string, error) {
+				store, err := openPluginLibrary()
+				if err != nil {
+					return "", err
+				}
+				index, err := pluginIndex(number, len(store.plugins))
+				if err != nil {
+					return "", err
+				}
+				file = store.plugins[index].File
+				return store.sourceText(number)
+			}, func(code string) { loadedPluginFile = file; pluginSource.Set(code) })
+		}),
+		core.Input{Placeholder: "JavaScript / ESM 插件源码", Value: pluginSource.Get, OnChange: pluginSource.Set, Multiline: true, Style: core.Style{Padding: core.All(8)}},
+		button("校验并保存插件源码", func() {
+			number, code, expected := actions.PluginNumber.Get(), pluginSource.Get(), loadedPluginFile
+			if expected == "" {
+				status.Set("请先读取要编辑的插件源码")
+				return
+			}
+			actions.ChangePlugins(func(ctx context.Context, store *pluginLibrary) error {
+				index, err := pluginIndex(number, len(store.plugins))
+				if err != nil {
+					return err
+				}
+				if store.plugins[index].File != expected {
+					return fmt.Errorf("插件选择已变化，请重新读取源码")
+				}
+				return store.editSource(ctx, number, code)
+			})
+		}),
+		input("预览钩子 onRun/onManual/onGenerate/onSubscribe/onTask", pluginPreviewHook),
+		core.Input{Placeholder: "钩子参数 JSON 数组", Value: pluginPreviewArguments.Get, OnChange: pluginPreviewArguments.Set, Multiline: true, Style: core.Style{Padding: core.All(8)}},
+		button("填入 onGenerate 预览参数", func() {
+			pluginPreviewHook.Set("onGenerate")
+			pluginPreviewArguments.Set(`[{"mode":"rule","proxies":[]},{}]`)
+		}),
+		button("填入 onSubscribe 预览参数", func() { pluginPreviewHook.Set("onSubscribe"); pluginPreviewArguments.Set(`[[],{}]`) }),
+		button("在独立环境预览插件钩子", func() {
+			number, code, hook, raw := actions.PluginNumber.Get(), pluginSource.Get(), pluginPreviewHook.Get(), pluginPreviewArguments.Get()
+			run(func(ctx context.Context) (string, error) {
+				var args []any
+				if len(raw) > maxProfileBytes || json.Unmarshal([]byte(raw), &args) != nil {
+					return "", fmt.Errorf("预览参数必须为 JSON 数组")
+				}
+				store, err := openPluginLibrary()
+				if err != nil {
+					return "", err
+				}
+				return store.previewSource(ctx, number, code, hook, args)
+			}, pluginPreviewOutput.Set)
+		}),
+		core.Text{ContentFunc: pluginPreviewOutput.Get, Style: core.Style{FontSize: 12}},
+		core.Text{Content: "迁移与备份", TestID: "section:migration"},
 		input("旧版数据目录或最终 YAML 的绝对路径", legacyPath),
 		button("预览旧数据迁移", func() {
 			path := legacyPath.Get()
@@ -116,13 +183,32 @@ func appendNativePages(page *core.Stack, actions nativePageActions) {
 				return
 			}
 			plan := legacyPlan
-			actions.ChangeLibrary(func(ctx context.Context, library *profileLibrary) error {
-				_, err := plan.importInto(library)
+			actions.Run(func(ctx context.Context) (string, error) {
+				library, err := mutateProfileLibrary(ctx, func(_ context.Context, library *profileLibrary) error { _, err := plan.importInto(library); return err })
 				if err != nil {
-					return err
+					return "", err
 				}
-				return actions.Scheduler.reload()
-			}, "已导入旧数据，插件和任务保持停用")
+				if err := actions.Scheduler.reload(); err != nil {
+					return "", err
+				}
+				message := "已导入旧数据，插件和任务保持停用"
+				if path := library.current(); path != "" {
+					if err := actions.Kernel.validateProfile(ctx, path); err != nil {
+						message += " · 所选配置校验需处理：" + err.Error()
+					} else {
+						message += " · 所选配置校验通过"
+					}
+				}
+				return message, nil
+			}, func(message string) {
+				status.Set(message)
+				legacyOutput.Set(message)
+				if actions.ReloadData != nil {
+					actions.ReloadData()
+				} else {
+					actions.ChangeLibrary(nil, message)
+				}
+			})
 		}),
 		input("备份 ZIP 的绝对路径", backupPath),
 		button("备份 Stillwind 数据", func() {
@@ -149,6 +235,7 @@ func appendNativePages(page *core.Stack, actions nativePageActions) {
 				return applyRestoredDataBackup(path)
 			}, func(message string) { status.Set(message); app.Quit() })
 		}),
+		core.Text{Content: "应用设置", TestID: "section:settings"},
 		input("外观、语言和下载设置 JSON", nativeSettingsInput),
 		button("保存原生应用设置", func() {
 			settings, err := configureNativeSettings(nativeSettingsInput.Get())
@@ -181,6 +268,7 @@ func appendNativePages(page *core.Stack, actions nativePageActions) {
 				status.Set(err.Error())
 			}
 		}),
+		core.Text{Content: "应用与核心更新", TestID: "section:updates"},
 		core.Text{ContentFunc: updateOutput.Get, Style: core.Style{FontSize: 13}},
 		button("检查 Stillwind 正式版本", func() {
 			run(func(ctx context.Context) (string, error) {
@@ -383,4 +471,5 @@ func appendNativePages(page *core.Stack, actions nativePageActions) {
 			button("打开核心发布页", func() { cx.OpenURL("https://github.com/MetaCubeX/mihomo/releases", func(bool) {}) }),
 		)
 	}
+	appendNativeEditors(page, actions)
 }

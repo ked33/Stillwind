@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,6 +76,49 @@ func TestDataBackupRestoresIntoNewDirectoryAndRewritesPaths(t *testing.T) {
 	data, err = os.ReadFile(path)
 	if err != nil || string(data) != "mode: direct\n" {
 		t.Fatal("original configuration overwritten")
+	}
+}
+
+func TestDataBackupRelocatesYAMLProviderPathsAndLeavesPluginJSONBytes(t *testing.T) {
+	dir := t.TempDir()
+	previous := configuredDataDir.Load()
+	defer configuredDataDir.Store(previous)
+	base := filepath.Join(dir, "data")
+	configureDataDir(base)
+	if err := os.MkdirAll(filepath.Join(base, "providers"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	provider := filepath.Join(base, "providers", "source.yaml")
+	if err := os.WriteFile(provider, []byte("proxies: []\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(base, "profile.yaml")
+	quoted, _ := json.Marshal(provider)
+	if err := os.WriteFile(path, []byte("proxy-providers:\n  source: {type: file, path: "+string(quoted)+"}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(base, "plugins"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	module := []byte("{\n  \"value\": 1\n}\n")
+	if err := os.WriteFile(filepath.Join(base, "plugins", "module.json"), module, 0600); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(dir, "backup.zip")
+	if _, err := createDataBackup(archive); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := restoreDataBackup(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := os.ReadFile(filepath.Join(restored, "profile.yaml"))
+	if err != nil || !strings.Contains(string(profile), filepath.Base(restored)) {
+		t.Fatal("absolute YAML provider path retained old root")
+	}
+	actual, err := os.ReadFile(filepath.Join(restored, "plugins", "module.json"))
+	if err != nil || string(actual) != string(module) {
+		t.Fatal("module JSON formatting was rewritten")
 	}
 }
 

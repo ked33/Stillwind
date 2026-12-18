@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-var appVersion = "0.1.0"
+var appVersion = "0.2.0"
 var appRevision = "development"
 
 const appRepository = "ked33/Stillwind"

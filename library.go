@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,14 +19,15 @@ import (
 var libraryMu sync.Mutex
 
 type savedProfile struct {
-	Name   string
-	Path   string
-	Source string
-	Script string
-	SubscribeScript string
+	ID                 string
+	Name               string
+	Path               string
+	Source             string
+	Script             string
+	SubscribeScript    string
 	SubscriptionPaused bool
-	Options subscriptionOptions
-	Stats subscriptionStats
+	Options            subscriptionOptions
+	Stats              subscriptionStats
 }
 
 type profileLibrary struct {
@@ -59,10 +61,26 @@ func readLibrary() (profileLibrary, error) {
 	if err == nil && (library.Selected < 0 || (len(library.Profiles) > 0 && library.Selected >= len(library.Profiles))) {
 		err = errors.New("配置库的当前配置索引无效")
 	}
+	if err == nil {
+		assignProfileIDs(&library)
+	}
 	return library, err
 }
 
+func assignProfileIDs(library *profileLibrary) {
+	seen := make(map[string]bool)
+	for index := range library.Profiles {
+		profile := &library.Profiles[index]
+		if profile.ID == "" || seen[profile.ID] {
+			digest := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%d", profile.Source, profile.Path, index)))
+			profile.ID = fmt.Sprintf("profile-%x", digest[:12])
+		}
+		seen[profile.ID] = true
+	}
+}
+
 func (library profileLibrary) save() error {
+	assignProfileIDs(&library)
 	path, err := libraryPath()
 	if err != nil {
 		return err
@@ -254,34 +272,30 @@ func (library *profileLibrary) addClipboard(ctx context.Context, text, script, n
 }
 
 func refreshSubscriptions(ctx context.Context) (string, error) {
-	libraryMu.Lock()
-	defer libraryMu.Unlock()
-	library, err := readLibrary()
+	var updated, failed int
+	_, err := mutateProfileLibrary(ctx, func(ctx context.Context, library *profileLibrary) error {
+		for i := range library.Profiles {
+			if ctx.Err() != nil {
+				break
+			}
+			entry := &library.Profiles[i]
+			link, err := url.Parse(strings.TrimSpace(entry.Source))
+			if entry.SubscriptionPaused || err != nil || (link.Scheme != "http" && link.Scheme != "https") {
+				continue
+			}
+			hookCtx := withPluginHookMetadata(ctx, map[string]any{"id": entry.ID, "name": entry.Name, "url": entry.Source, "path": entry.Path})
+			path, err := fetchProfile(hookCtx, entry.Source, entry.Script, entry.SubscribeScript, entry.Options, &entry.Stats)
+			if err != nil {
+				failed++
+				continue
+			}
+			entry.Path = path
+			updated++
+		}
+		return nil
+	})
 	if err != nil {
 		return "", err
-	}
-	var updated, failed int
-	for i := range library.Profiles {
-		if ctx.Err() != nil {
-			break
-		}
-		entry := &library.Profiles[i]
-		link, err := url.Parse(strings.TrimSpace(entry.Source))
-		if entry.SubscriptionPaused || err != nil || (link.Scheme != "http" && link.Scheme != "https") {
-			continue
-		}
-		path, err := fetchProfile(ctx, entry.Source, entry.Script, entry.SubscribeScript, entry.Options, &entry.Stats)
-		if err != nil {
-			failed++
-			continue
-		}
-		entry.Path = path
-		updated++
-	}
-	if updated > 0 {
-		if err := library.save(); err != nil {
-			return "", err
-		}
 	}
 	message := fmt.Sprintf("订阅更新成功 %d 个，失败 %d 个", updated, failed)
 	if err := ctx.Err(); err != nil {

@@ -1,6 +1,6 @@
 name: Stillwind
 id: io.github.ked33.stillwind
-version: 0.1.0
+version: 0.2.0
 
 build:
   targets: [windows_x64, android_arm64]

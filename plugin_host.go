@@ -201,22 +201,30 @@ type pluginTimer struct {
 }
 
 type pluginRuntime struct {
-	mu             sync.Mutex
-	vm             *goja.Runtime
-	hash           [32]byte
-	loaded         bool
-	ctx            context.Context
-	timers         map[int64]*pluginTimer
-	nextTimer      int64
-	logs           []string
-	jobs           chan func()
-	pending        atomic.Int64
-	resourcesMu    sync.Mutex
-	resourceCtx    context.Context
-	resourceCancel context.CancelFunc
-	processes      map[int]*pluginManagedProcess
-	servers        map[string]*pluginManagedServer
-	timerWake      chan struct{}
+	mu               sync.Mutex
+	vm               *goja.Runtime
+	hash             [32]byte
+	loaded           bool
+	ctx              context.Context
+	timers           map[int64]*pluginTimer
+	nextTimer        int64
+	logs             []string
+	jobs             chan func()
+	pending          atomic.Int64
+	resourcesMu      sync.Mutex
+	resourceCtx      context.Context
+	resourceCancel   context.CancelFunc
+	processes        map[int]*pluginManagedProcess
+	servers          map[string]*pluginManagedServer
+	timerWake        chan struct{}
+	modules          *pluginModuleLoader
+	mmdb             *pluginMMDBStore
+	closed           atomic.Bool
+	menuCallbacks    map[string]goja.Callable
+	nextMenuCallback uint64
+	pluginFile       string
+	eventScope       *pluginEventScope
+	menuCallbackKeys map[string]string
 }
 
 var pluginRuntimes = struct {
@@ -293,7 +301,37 @@ func executePluginScript(parent context.Context, path string, script []byte, hoo
 		if err := host.registerExtendedTools(); err != nil {
 			return nil, err
 		}
+		if err := registerNativePluginComponents(host.vm); err != nil {
+			return nil, err
+		}
+		if err := registerNativePluginHTML(host.vm); err != nil {
+			return nil, err
+		}
+		if err := host.registerCompatTools(); err != nil {
+			return nil, err
+		}
+		var plugin *installedPlugin
+		if invocation != nil {
+			plugin = invocation.plugin
+			host.pluginFile = plugin.File
+		}
+		var err error
+		host.mmdb, err = registerPluginMMDB(host)
+		if err != nil {
+			return nil, err
+		}
+		if host.closed.Load() {
+			host.mmdb.closeAll()
+			return nil, errors.New("插件运行时已关闭")
+		}
+		if err := host.registerModuleTools(pluginModuleOrigin(path, plugin)); err != nil {
+			return nil, err
+		}
+		host.menuCallbacks = make(map[string]goja.Callable)
+		host.menuCallbackKeys = make(map[string]string)
 	}
+	stopLifetime := context.AfterFunc(host.resourceCtx, cancel)
+	defer stopLifetime()
 	vm := host.vm
 	interrupted := make(chan struct{})
 	stopInterrupt := context.AfterFunc(ctx, func() { vm.Interrupt(ctx.Err()); close(interrupted) })
@@ -324,20 +362,31 @@ func executePluginScript(parent context.Context, path string, script []byte, hoo
 	var result goja.Value
 	var err error
 	if task {
-		result, err = vm.RunScript(path, "(async function(){\n"+strings.TrimPrefix(string(script), "\ufeff")+"\n})()")
+		var source string
+		source, err = transformPluginTaskScript(string(script), host.modules.base)
+		if err == nil {
+			result, err = vm.RunScript(path, source)
+		}
 	} else {
 		if !pluginIdentifier.MatchString(hook) {
 			return nil, errors.New("插件触发器名称无效")
 		}
 		if !host.loaded {
-			source, normalizeErr := normalizePluginSource(string(script))
-			if normalizeErr != nil {
-				return nil, normalizeErr
+			var plugin *installedPlugin
+			if invocation != nil {
+				plugin = invocation.plugin
 			}
-			if _, err = vm.RunScript(path, source); err != nil {
-				return nil, scriptExecutionError(ctx, hook)
+			namespace, loadErr := host.loadPluginModule(ctx, path, script, plugin)
+			if loadErr != nil {
+				return nil, loadErr
 			}
-			value, loadErr := vm.RunString(`(() => { const factory = typeof __stillwindDefault === "undefined" ? __stillwindNamed.default : __stillwindDefault; return typeof factory === "function" ? factory(Plugin) : factory; })()`)
+			if err := vm.Set("__stillwindModuleNamespace", namespace); err != nil {
+				return nil, err
+			}
+			if _, err := vm.RunString(`globalThis.__stillwindNamed = new Proxy(__stillwindModuleNamespace,{get:(module,name)=>module[name] === undefined && module.__stillwindLegacy ? module.__stillwindLegacy[name] : module[name]});`); err != nil {
+				return nil, err
+			}
+			value, loadErr := vm.RunString(`(() => { const factory = __stillwindNamed.default; return typeof factory === "function" ? factory(Plugin) : factory; })()`)
 			if loadErr != nil {
 				return nil, scriptExecutionError(ctx, hook)
 			}
@@ -406,6 +455,15 @@ func executePluginScript(parent context.Context, path string, script []byte, hoo
 	}
 	if err = vm.Set("__stillwindResult", result); err != nil {
 		return nil, err
+	}
+	if hook == "onTrayUpdate" {
+		result, err = host.serializeMenuCallbacks(result, "root", 0)
+		if err != nil {
+			return nil, err
+		}
+		if err = vm.Set("__stillwindResult", result); err != nil {
+			return nil, err
+		}
 	}
 	encoded, err := vm.RunString("JSON.stringify(__stillwindResult)")
 	if err != nil {

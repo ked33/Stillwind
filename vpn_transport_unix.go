@@ -74,6 +74,11 @@ func (vpn *vpnTransport) receiveTUN(options androidTUNOptions) (int, error) {
 		request = append(request, byte(len(name)))
 		request = append(request, name...)
 	}
+	if options.ProxyPort < 0 || options.ProxyPort > 65535 || len(options.ProxyHost) > 255 {
+		return -1, errors.New("Android 系统 HTTP 代理设置无效")
+	}
+	request = append(request, byte(options.ProxyPort>>8), byte(options.ProxyPort), byte(len(options.ProxyHost)))
+	request = append(request, options.ProxyHost...)
 	if n, err := vpn.conn.Write(request); err != nil {
 		return -1, err
 	} else if n != len(request) {

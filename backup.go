@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 const backupFileLimit = 64 << 20
@@ -266,6 +269,11 @@ func restoreDataBackup(archivePath string) (string, error) {
 		if item.IsDir() || filepath.Ext(path) != ".json" || filepath.Base(path) == backupManifestName {
 			return nil
 		}
+		relative, _ := filepath.Rel(dir, path)
+		known := filepath.Dir(relative) == "." || relative == filepath.Join("plugins", "manifest.json")
+		if !known {
+			return nil
+		}
 		data, err := readProfileBytes(path)
 		if err != nil {
 			return err
@@ -277,6 +285,38 @@ func restoreDataBackup(archivePath string) (string, error) {
 			return errors.New("备份 JSON 数据无效")
 		}
 		return writeJSON(path, rewriteBackupPaths(value, manifest.OriginalRoot, dir))
+	})
+	if err != nil {
+		return "", err
+	}
+	err = filepath.WalkDir(dir, func(path string, item fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if item.IsDir() || filepath.Ext(path) != ".yaml" && filepath.Ext(path) != ".yml" {
+			return nil
+		}
+		data, err := readProfileBytes(path)
+		if err != nil {
+			return err
+		}
+		var value any
+		if yaml.Unmarshal(data, &value) != nil {
+			return nil
+		}
+		before, err := yaml.Marshal(value)
+		if err != nil {
+			return err
+		}
+		value = rewriteBackupPaths(value, manifest.OriginalRoot, dir)
+		after, err := yaml.Marshal(value)
+		if err != nil {
+			return err
+		}
+		if bytes.Equal(before, after) {
+			return nil
+		}
+		return writePluginFile(path, after)
 	})
 	if err != nil {
 		return "", err
@@ -378,6 +418,43 @@ func applyRestoredDataBackup(directory string) (string, error) {
 		}
 	}
 	pluginNames := make(map[string]string)
+	moduleDir := filepath.Join(directory, "plugins")
+	if info, err := os.Stat(moduleDir); err == nil && info.IsDir() {
+		err = filepath.WalkDir(moduleDir, func(source string, item fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if item.IsDir() {
+				return nil
+			}
+			if item.Type()&os.ModeSymlink != 0 {
+				return errors.New("恢复插件模块包含软链接")
+			}
+			extension := strings.ToLower(filepath.Ext(source))
+			if extension != ".js" && extension != ".mjs" && extension != ".cjs" && extension != ".json" {
+				return nil
+			}
+			relative, err := filepath.Rel(moduleDir, source)
+			if err != nil || !filepath.IsLocal(relative) {
+				return errors.New("恢复模块路径越界")
+			}
+			if relative == "manifest.json" {
+				return nil
+			}
+			data, err := readProfileBytes(source)
+			if err != nil {
+				return err
+			}
+			destination := filepath.Join(base, "plugins", relative)
+			if err := os.MkdirAll(filepath.Dir(destination), 0700); err != nil {
+				return err
+			}
+			return writeNewOrMatchingFile(destination, data)
+		})
+		if err != nil {
+			return "", err
+		}
+	}
 	if values, ok := files[filepath.Join("plugins", "manifest.json")].([]any); ok {
 		for _, value := range values {
 			plugin, ok := value.(map[string]any)

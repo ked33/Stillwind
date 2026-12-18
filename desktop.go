@@ -17,6 +17,7 @@ import (
 )
 
 type desktopActions struct {
+	TransformMenu                          func([]core.MenuItem, map[string]any) []core.MenuItem
 	Start, Stop, Restart, TUN, ToggleProxy func()
 	Mode                                   func(string)
 	Menu                                   func() []core.MenuItem
@@ -173,6 +174,9 @@ func (s *desktopSession) setCoreState(running bool) {
 		text = "Stillwind · 核心运行中"
 	}
 	s.tray.SetTooltip(text)
+	if s.actions.TransformMenu != nil {
+		s.menu()
+	}
 }
 
 func (s *desktopSession) perform(action string) {
@@ -228,7 +232,17 @@ func (s *desktopSession) menu() []core.MenuItem {
 	items = append(items, core.MenuItem{Separator: true},
 		core.MenuItem{Label: "切换全屏", OnSelect: func() { s.perform("fullscreen") }},
 		core.MenuItem{Label: "退出 Stillwind", OnSelect: func() { s.app.Quit() }})
+	if s.actions.TransformMenu != nil {
+		return s.actions.TransformMenu(items, map[string]any{"title": "Stillwind", "tooltip": s.trayText(), "running": s.running})
+	}
 	return items
+}
+
+func (s *desktopSession) trayText() string {
+	if s.running {
+		return "Stillwind · 核心运行中"
+	}
+	return "Stillwind · 核心已停止"
 }
 
 func (s *desktopSession) snapshot() desktopSettings {

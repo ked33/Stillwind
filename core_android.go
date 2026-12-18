@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"github.com/metacubex/mihomo/hub/executor"
 	"github.com/metacubex/mihomo/listener"
 	"golang.org/x/sys/unix"
+	"gopkg.in/yaml.v3"
 )
 
 var androidVPNLink atomic.Pointer[vpnTransport]
@@ -48,6 +50,25 @@ func init() {
 			return true
 		}
 		defer os.Remove(preparedPath)
+		if control, err := loadControllerBytes(controllerData); err == nil {
+			var fields struct {
+				DNS struct {
+					Nameservers []string `yaml:"nameserver"`
+				} `yaml:"dns"`
+			}
+			_ = yaml.Unmarshal(controllerData, &fields)
+			follows := false
+			for _, server := range fields.DNS.Nameservers {
+				if server == "system" {
+					follows = true
+				}
+			}
+			data, _ := json.Marshal(map[string]any{"address": control.address, "secret": control.secret, "followSystemDNS": follows})
+			if err := os.WriteFile(preparedPath+".controller.json", data, 0600); err != nil {
+				return true
+			}
+			defer os.Remove(preparedPath + ".controller.json")
+		}
 		ready := filepath.Join(os.Getenv("NSGO_CACHE_DIR"), socket)
 		defer os.Remove(ready + ".tmp")
 		if os.WriteFile(ready+".tmp", []byte(preparedPath), 0600) != nil || os.Rename(ready+".tmp", ready) != nil {
@@ -93,9 +114,37 @@ func (p *coreProcess) startAndroid(ctx context.Context, profile, socket string, 
 	if err := prepareCoreDocument(ctx, profile, document); err != nil {
 		return "", err
 	}
+	if err := applyAndroidRuntimePolicy(document); err != nil {
+		return "", err
+	}
 	options, err := readAndroidTUNOptions(document)
 	if err != nil {
 		return "", err
+	}
+	if dir, err := stillwindDataDir(); err == nil {
+		if data, err := os.ReadFile(filepath.Join(dir, "android-vpn-settings.json")); err == nil && len(data) <= 65536 {
+			var policy androidRuntimePolicy
+			if json.Unmarshal(data, &policy) == nil && policy.SystemProxy {
+				var ports struct {
+					HTTP  int    `yaml:"port"`
+					Mixed int    `yaml:"mixed-port"`
+					Bind  string `yaml:"bind-address"`
+				}
+				if document.Decode(&ports) == nil {
+					options.ProxyPort = ports.Mixed
+					if options.ProxyPort == 0 {
+						options.ProxyPort = ports.HTTP
+					}
+					if ports.Bind != "" && ports.Bind != "*" && ports.Bind != "0.0.0.0" && ports.Bind != "127.0.0.1" && ports.Bind != "::" && ports.Bind != "::1" {
+						return "", errors.New("Android 系统 HTTP 代理需要本机回环监听")
+					}
+					options.ProxyHost = "127.0.0.1"
+					if ports.Bind == "::" || ports.Bind == "::1" {
+						options.ProxyHost = "::1"
+					}
+				}
+			}
+		}
 	}
 	link, err := waitForVPNService(ctx, socket)
 	if err != nil {

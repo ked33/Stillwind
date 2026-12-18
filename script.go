@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/dop251/goja"
+	"github.com/evanw/esbuild/pkg/api"
 	"gopkg.in/yaml.v3"
 )
 
@@ -136,12 +137,9 @@ func processSubscription(ctx context.Context, path string, data []byte) ([]byte,
 }
 
 func validatePluginScript(data []byte) error {
-	source, err := normalizePluginSource(string(data))
-	if err != nil {
-		return err
-	}
-	if _, err := goja.Compile("plugin.js", source, false); err != nil {
-		return errors.New("插件不是有效的自包含 JavaScript 脚本（不支持外部 import）")
+	result := api.Transform(strings.TrimPrefix(string(data), "\ufeff"), api.TransformOptions{Loader: api.LoaderJS, Format: api.FormatESModule, Target: api.ES2020, Supported: map[string]bool{"top-level-await": true}, LogLevel: api.LogLevelSilent})
+	if len(result.Errors) != 0 {
+		return errors.New("插件不是有效的 JavaScript/ESM 脚本")
 	}
 	return nil
 }
