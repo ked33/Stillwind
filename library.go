@@ -22,6 +22,7 @@ type savedProfile struct {
 	Source string
 	Script string
 	SubscribeScript string
+	SubscriptionPaused bool
 }
 
 type profileLibrary struct {
@@ -237,7 +238,7 @@ func refreshSubscriptions(ctx context.Context) (string, error) {
 		}
 		entry := &library.Profiles[i]
 		link, err := url.Parse(strings.TrimSpace(entry.Source))
-		if err != nil || (link.Scheme != "http" && link.Scheme != "https") {
+		if entry.SubscriptionPaused || err != nil || (link.Scheme != "http" && link.Scheme != "https") {
 			continue
 		}
 		path, err := importProfile(ctx, entry.Source, entry.Script, entry.SubscribeScript)
@@ -310,4 +311,9 @@ func (library *profileLibrary) replaceCurrentYAML(expectedPath, text string) err
 		return errors.Join(err, os.Remove(path))
 	}
 	return nil
+}
+
+func isSubscriptionSource(source string) bool {
+	link, err := url.Parse(strings.TrimSpace(source))
+	return err == nil && (link.Scheme == "http" || link.Scheme == "https") && link.Hostname() != ""
 }

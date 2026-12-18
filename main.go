@@ -339,6 +339,19 @@ func main() {
 				action("刷新已保存的配置列表", func() {
 					changeLibrary(nil, "配置列表已刷新")
 				}),
+				action("暂停或恢复选中订阅的批量刷新", func() {
+					changeLibrary(func(_ context.Context, library *profileLibrary) error {
+						if library.current() == "" {
+							return errors.New("请先选中订阅配置")
+						}
+						entry := &library.Profiles[library.Selected]
+						if !isSubscriptionSource(entry.Source) {
+							return errors.New("当前配置没有 HTTP(S) 订阅链接")
+						}
+						entry.SubscriptionPaused = !entry.SubscriptionPaused
+						return nil
+					}, "已切换订阅的批量刷新状态")
+				}),
 				action("更新选中的订阅", func() {
 					changeLibrary(func(ctx context.Context, library *profileLibrary) error {
 						return library.refresh(ctx)
