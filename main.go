@@ -387,10 +387,10 @@ func main() {
 					})
 				}),
 				input("规则集名称", ruleName),
-				input("规则集 URL", ruleURL),
+				input("规则集本地路径或 URL", ruleURL),
 				input("规则行为（domain / ipcidr / classical）", ruleBehavior),
 				input("规则格式（yaml / mrs）", ruleFormat),
-				action("保存并下载规则集", func() {
+				action("保存规则集并更新缓存", func() {
 					name, address, behavior, format := ruleName.Get(), ruleURL.Get(), ruleBehavior.Get(), ruleFormat.Get()
 					run(func(ctx context.Context) (string, error) {
 						set, err := newRuleSet(name, address, behavior, format)

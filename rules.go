@@ -61,9 +61,10 @@ func newRuleSet(name, source, behavior, format string) (ruleSet, error) {
 	if set.Name == "" || strings.ContainsAny(set.Name, ",\r\n") {
 		return set, errors.New("规则集需要名称，名称不能包含逗号或换行")
 	}
+	local := filepath.IsAbs(set.Source)
 	link, err := url.Parse(set.Source)
-	if err != nil || (link.Scheme != "http" && link.Scheme != "https") || link.Hostname() == "" {
-		return set, errors.New("请输入有效的 HTTP(S) 规则集地址")
+	if !local && (err != nil || (link.Scheme != "http" && link.Scheme != "https") || link.Hostname() == "") {
+		return set, errors.New("请输入规则集的绝对路径或 HTTP(S) URL")
 	}
 	switch set.Behavior {
 	case "domain", "ipcidr", "classical":
@@ -73,6 +74,9 @@ func newRuleSet(name, source, behavior, format string) (ruleSet, error) {
 	switch set.Format {
 	case "yaml":
 	case "mrs":
+		if local {
+			return set, errors.New("本地规则集目前支持 YAML")
+		}
 		if set.Behavior == "classical" {
 			return set, errors.New("MRS 仅支持 domain 和 ipcidr")
 		}
@@ -88,18 +92,11 @@ func (set ruleSet) cacheName() string {
 }
 
 func (set ruleSet) download(ctx context.Context) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, set.Source, nil)
+	reader, err := set.openSource(ctx)
 	if err != nil {
-		return errors.New("无法建立规则集请求")
+		return err
 	}
-	resp, err := profileClient.Do(req)
-	if err != nil {
-		return errors.New("规则集下载失败")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("规则集服务器返回 HTTP %d", resp.StatusCode)
-	}
+	defer reader.Close()
 	path, err := ruleSetPath()
 	if err != nil {
 		return err
@@ -113,7 +110,7 @@ func (set ruleSet) download(ctx context.Context) error {
 		return err
 	}
 	defer os.Remove(file.Name())
-	size, copyErr := io.Copy(file, io.LimitReader(resp.Body, ruleSetLimit+1))
+	size, copyErr := io.Copy(file, io.LimitReader(reader, ruleSetLimit+1))
 	closeErr := file.Close()
 	if err := errors.Join(copyErr, closeErr); err != nil {
 		return err
@@ -132,6 +129,25 @@ func (set ruleSet) download(ctx context.Context) error {
 		}
 	}
 	return os.Rename(file.Name(), filepath.Join(dir, set.cacheName()))
+}
+
+func (set ruleSet) openSource(ctx context.Context) (io.ReadCloser, error) {
+	if filepath.IsAbs(set.Source) {
+		return os.Open(set.Source)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, set.Source, nil)
+	if err != nil {
+		return nil, errors.New("无法建立规则集请求")
+	}
+	resp, err := profileClient.Do(req)
+	if err != nil {
+		return nil, errors.New("规则集下载失败")
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, fmt.Errorf("规则集服务器返回 HTTP %d", resp.StatusCode)
+	}
+	return resp.Body, nil
 }
 
 func updateRuleSets(change func([]ruleSet) ([]ruleSet, error)) (string, error) {
@@ -220,19 +236,33 @@ func addRuleProvider(data []byte, set ruleSet, policy string) ([]byte, error) {
 		return nil, errors.New("配置已包含同名 rule provider")
 	}
 	var provider yaml.Node
-	if err := provider.Encode(struct {
-		Type     string `yaml:"type"`
-		Behavior string `yaml:"behavior"`
-		Format   string
-	Disabled bool `yaml:"format"`
-		URL      string `yaml:"url"`
-		Path     string `yaml:"path"`
-		Interval int    `yaml:"interval"`
-	}{
-		Type: "http", Behavior: set.Behavior, Format: set.Format, URL: set.Source,
-		Path: "./rules/stillwind-" + set.cacheName(), Interval: 86400,
-	}); err != nil {
-		return nil, err
+	if filepath.IsAbs(set.Source) {
+		payload, err := set.localPayload()
+		if err != nil {
+			return nil, err
+		}
+		if err := provider.Encode(struct {
+			Type     string   `yaml:"type"`
+			Behavior string   `yaml:"behavior"`
+			Payload  []string `yaml:"payload"`
+		}{Type: "inline", Behavior: set.Behavior, Payload: payload}); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := provider.Encode(struct {
+			Type     string `yaml:"type"`
+			Behavior string `yaml:"behavior"`
+			Format   string
+		Disabled bool `yaml:"format"`
+			URL      string `yaml:"url"`
+			Path     string `yaml:"path"`
+			Interval int    `yaml:"interval"`
+		}{
+			Type: "http", Behavior: set.Behavior, Format: set.Format, URL: set.Source,
+			Path: "./rules/stillwind-" + set.cacheName(), Interval: 86400,
+		}); err != nil {
+			return nil, err
+		}
 	}
 	appendYAMLField(providers, set.Name, &provider)
 	rules := yamlField(root, "rules")
@@ -347,4 +377,28 @@ func (set ruleSet) preview() (string, error) {
 		fmt.Fprintln(&summary, rule)
 	}
 	return strings.TrimSpace(summary.String()), nil
+}
+
+func (set ruleSet) localPayload() ([]string, error) {
+	path, err := ruleSetPath()
+	if err != nil {
+		return nil, err
+	}
+	file, err := os.Open(filepath.Join(filepath.Dir(path), "rules", set.cacheName()))
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, ruleSetLimit+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > ruleSetLimit {
+		return nil, errors.New("规则集超过 16 MiB")
+	}
+	var decoded struct{ Payload []string }
+	if err := yaml.Unmarshal(data, &decoded); err != nil || decoded.Payload == nil {
+		return nil, errors.New("规则集 YAML 必须包含 payload 列表")
+	}
+	return decoded.Payload, nil
 }
