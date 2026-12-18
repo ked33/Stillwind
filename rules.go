@@ -249,8 +249,7 @@ func addRuleProvider(data []byte, set ruleSet, policy string) ([]byte, error) {
 		if err := provider.Encode(struct {
 			Type     string `yaml:"type"`
 			Behavior string `yaml:"behavior"`
-			Format   string
-		Disabled bool `yaml:"format"`
+			Format   string `yaml:"format"`
 			URL      string `yaml:"url"`
 			Path     string `yaml:"path"`
 			Interval int    `yaml:"interval"`
