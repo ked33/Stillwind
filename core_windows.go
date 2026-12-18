@@ -17,6 +17,7 @@ type coreProcess struct {
 	closed bool
 	profile string
 	proxy *proxyLease
+	logs coreLog
 }
 
 func (p *coreProcess) start(ctx context.Context, profile string, exited func(string)) (string, error) {
@@ -38,14 +39,17 @@ func (p *coreProcess) start(ctx context.Context, profile string, exited func(str
 	binary := filepath.Join(filepath.Dir(app), "mihomo.exe")
 	dir := filepath.Dir(profile)
 	check := exec.CommandContext(ctx, binary, "-d", dir, "-f", profile, "-t")
+	p.logs.clear()
+	check.Stdout, check.Stderr = &p.logs, &p.logs
 	check.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	if err := check.Run(); err != nil {
-		return "", errors.New("Mihomo 配置校验失败，请检查核心文件、配置及相对路径引用")
+		return "", errors.New("Mihomo 配置校验失败，请查看核心日志，并检查核心文件及相对路径引用")
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	cmd := exec.Command(binary, "-d", dir, "-f", profile)
+	cmd.Stdout, cmd.Stderr = &p.logs, &p.logs
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	if err := cmd.Start(); err != nil {
 		return "", err
@@ -95,3 +99,7 @@ func (p *coreProcess) stopLocked() error {
 	p.cmd, p.done, p.profile = nil, nil, ""
 	return proxyErr
 }
+
+func (p *coreProcess) logSnapshot() string { return p.logs.snapshot() }
+
+func (p *coreProcess) clearLogs() { p.logs.clear() }

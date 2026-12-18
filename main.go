@@ -27,6 +27,7 @@ func main() {
 		mode := core.NewSignal(cx, "")
 		group := core.NewSignal(cx, "")
 		node := core.NewSignal(cx, "")
+		logs := core.NewSignal(cx, "")
 		var busy bool
 		var kernel coreProcess
 		cx.OnQuit(func(context.Context) { kernel.close() })
@@ -214,6 +215,23 @@ func main() {
 						return "已释放 Stillwind 系统代理", kernel.disableSystemProxy()
 					}, status.Set)
 				}),
+				action("刷新核心日志", func() {
+					text := kernel.logSnapshot()
+					logs.Set(text)
+					if text == "" {
+						status.Set("当前没有核心日志")
+					}
+				}),
+				action("复制显示的日志", func() {
+					if text := logs.Get(); text != "" {
+						cx.SetClipboard(text)
+					}
+				}),
+				action("清空核心日志", func() {
+					kernel.clearLogs()
+					logs.Set("")
+				}),
+				core.Text{ContentFunc: logs.Get, Style: core.Style{FontSize: 13, Color: palette.Text}},
 			)
 		}
 		return core.Scroll{Style: core.Style{FlexGrow: 1, Background: palette.Background}, Children: []core.Node{page}}

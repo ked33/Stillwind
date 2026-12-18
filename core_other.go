@@ -24,3 +24,7 @@ func (*coreProcess) enableSystemProxy() error {
 func (*coreProcess) disableSystemProxy() error {
 	return errors.New("Android 通过 VPN 接管设备流量")
 }
+
+func (*coreProcess) logSnapshot() string { return "" }
+
+func (*coreProcess) clearLogs() {}
