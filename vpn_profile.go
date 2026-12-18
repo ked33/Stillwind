@@ -32,6 +32,16 @@ type androidTUNOptions struct {
 var androidPackageName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$`)
 
 func readAndroidTUNOptions(document *yaml.Node) (androidTUNOptions, error) {
+	if tun := yamlField(document.Content[0], "tun"); tun != nil {
+		if tun.Kind != yaml.MappingNode {
+			return androidTUNOptions{}, errors.New("Android VPN 需要映射形式的 tun 设置")
+		}
+		for i := 0; i < len(tun.Content); i += 2 {
+			if tun.Content[i].Tag == "!!merge" {
+				return androidTUNOptions{}, errors.New("Android VPN 的 tun 设置需要展开 YAML 合并键")
+			}
+		}
+	}
 	settings := struct {
 		IPv6 bool
 		TUN struct {
@@ -91,10 +101,6 @@ func androidVPNProfile(document *yaml.Node, descriptor int, options androidTUNOp
 	kept := make([]*yaml.Node, 0, len(fields)+10)
 	for i := 0; i < len(fields); i += 2 {
 		key := fields[i]
-		// A merge could reintroduce routing keys from a platform-specific anchor.
-		if key.Tag == "!!merge" {
-			return nil, errors.New("Android VPN 的 tun 设置需要展开 YAML 合并键")
-		}
 		if _, owned := androidServiceOwnedTUNFields[key.Value]; owned || key.Value == "enable" || key.Value == "mtu" {
 			continue
 		}

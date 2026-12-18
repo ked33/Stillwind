@@ -157,6 +157,17 @@ func (*coreProcess) disableSystemProxy() error {
 func (*coreProcess) logSnapshot() string { return "" }
 func (*coreProcess) clearLogs() {}
 
-func (*coreProcess) validateProfile(context.Context, string) error {
-	return errors.New("Android VPN 在启动时校验配置")
+func (*coreProcess) validateProfile(ctx context.Context, path string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if path == "" {
+		return errors.New("请先选中配置")
+	}
+	document, err := openProfileDocument(path)
+	if err != nil {
+		return err
+	}
+	_, err = readAndroidTUNOptions(document)
+	return err
 }
