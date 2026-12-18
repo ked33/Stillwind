@@ -42,6 +42,7 @@ func main() {
 		httpPort := core.NewSignal(cx, "")
 		socksPort := core.NewSignal(cx, "")
 		mixedPort := core.NewSignal(cx, "")
+		keepCore := core.NewSignal(cx, false)
 		restartOnProfileChange := core.NewSignal(cx, false)
 		autoStartCore := core.NewSignal(cx, false)
 		autoStartTUN := core.NewSignal(cx, false)
@@ -384,6 +385,7 @@ func main() {
 				status.Set(message)
 				if runtime.GOOS == "windows" {
 					autoStartCore.Set(settings.StartCore)
+					keepCore.Set(settings.KeepCore)
 					restartOnProfileChange.Set(settings.RestartOnProfileChange)
 					autoStartTUN.Set(settings.ForceTUN)
 					autoSystemProxy.Set(settings.SystemProxy)
@@ -950,9 +952,13 @@ func main() {
 					Label: "选中配置变更或规则集更新后重启运行中的 Windows 核心",
 					Checked: restartOnProfileChange.Get, OnChange: restartOnProfileChange.Set,
 				},
+				base.Checkbox{
+					Label: "退出后保留 Windows 核心（恢复系统代理，需自行结束进程）",
+					Checked: keepCore.Get, OnChange: keepCore.Set,
+				},
 				action("保存 Windows 连接启动设置", func() {
 					settings := connectionSettings{
-						StartCore: autoStartCore.Get(), RestartOnProfileChange: restartOnProfileChange.Get(), ForceTUN: autoStartTUN.Get(),
+						KeepCore: keepCore.Get(), StartCore: autoStartCore.Get(), RestartOnProfileChange: restartOnProfileChange.Get(), ForceTUN: autoStartTUN.Get(),
 						SystemProxy: autoSystemProxy.Get(), ProxyKind: systemProxyKind.Get(),
 						ProxyBypass: systemProxyBypass.Get(),
 					}

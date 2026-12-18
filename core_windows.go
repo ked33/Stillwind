@@ -116,9 +116,14 @@ func (p *coreProcess) stop() error {
 }
 
 func (p *coreProcess) close() {
+	settings, err := readConnectionSettings()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.closed = true
+	if err == nil && settings.KeepCore && p.cmd != nil {
+		_ = p.releaseProxyLocked()
+		return
+	}
 	_ = p.stopLocked()
 }
 

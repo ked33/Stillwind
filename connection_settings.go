@@ -10,6 +10,7 @@ import (
 
 type connectionSettings struct {
 	StartCore bool
+	KeepCore bool
 	RestartOnProfileChange bool
 	ForceTUN bool
 	SystemProxy bool
