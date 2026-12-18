@@ -173,3 +173,36 @@ func (library *profileLibrary) moveCurrent(offset int) error {
 	library.Selected = to
 	return nil
 }
+
+func (library *profileLibrary) addClipboard(ctx context.Context, text, script, name string) error {
+	if len(text) > maxProfileBytes {
+		return errors.New("配置超过 8 MiB")
+	}
+	data := []byte(text)
+	if err := validateProfileYAML(data); err != nil {
+		return err
+	}
+	script = strings.TrimSpace(script)
+	if script != "" {
+		generated, err := generateProfile(ctx, script, data)
+		if err != nil {
+			return err
+		}
+		data = generated
+	}
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return err
+	}
+	path, err := writeProfile(filepath.Join(base, "Stillwind", "profiles"), data)
+	if err != nil {
+		return err
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = filepath.Base(path)
+	}
+	library.Profiles = append(library.Profiles, savedProfile{Name: name, Path: path})
+	library.Selected = len(library.Profiles) - 1
+	return nil
+}

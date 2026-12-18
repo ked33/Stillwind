@@ -57,12 +57,8 @@ func importProfile(ctx context.Context, source, script string) (string, error) {
 	if err != nil {
 		return "", errors.New("读取配置失败")
 	}
-	if len(data) > maxProfileBytes {
-		return "", errors.New("配置超过 8 MiB")
-	}
-	var fields yaml.Node
-	if err := yaml.Unmarshal(data, &fields); err != nil || len(fields.Content) != 1 || fields.Content[0].Kind != yaml.MappingNode || len(fields.Content[0].Content) == 0 {
-		return "", errors.New("需要非空的 Mihomo YAML 配置")
+	if err := validateProfileYAML(data); err != nil {
+		return "", err
 	}
 	script = strings.TrimSpace(script)
 	if script != "" {
@@ -83,6 +79,21 @@ func importProfile(ctx context.Context, source, script string) (string, error) {
 		}
 		dir = filepath.Join(base, "Stillwind", "profiles")
 	}
+	return writeProfile(dir, data)
+}
+
+func validateProfileYAML(data []byte) error {
+	if len(data) > maxProfileBytes {
+		return errors.New("配置超过 8 MiB")
+	}
+	var fields yaml.Node
+	if err := yaml.Unmarshal(data, &fields); err != nil || len(fields.Content) != 1 || fields.Content[0].Kind != yaml.MappingNode || len(fields.Content[0].Content) == 0 {
+		return errors.New("需要非空的 Mihomo YAML 配置")
+	}
+	return nil
+}
+
+func writeProfile(dir string, data []byte) (string, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}

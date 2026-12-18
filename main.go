@@ -127,6 +127,18 @@ func main() {
 						return library.add(ctx, sourceText, hook, name)
 					}, "已导入并选中配置")
 				}),
+				action("从剪贴板导入 YAML", func() {
+					hook, name := script.Get(), profileName.Get()
+					cx.ReadClipboard(func(text string) {
+						if strings.TrimSpace(text) == "" {
+							status.Set("剪贴板没有 YAML 文本")
+							return
+						}
+						changeLibrary(func(ctx context.Context, library *profileLibrary) error {
+							return library.addClipboard(ctx, text, hook, name)
+						}, "已从剪贴板导入并选中配置")
+					})
+				}),
 				core.Text{ContentFunc: profileList.Get, Style: core.Style{Color: palette.Text}},
 				input("配置编号", profileNumber),
 				action("选中配置", func() {
