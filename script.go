@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -89,6 +90,9 @@ func runJavaScript(ctx context.Context, path, hook, input string, task, optional
 	vm := goja.New()
 	stopInterrupt := context.AfterFunc(ctx, func() { vm.Interrupt(ctx.Err()) })
 	defer stopInterrupt()
+	if err := registerPluginTools(vm); err != nil {
+		return nil, err
+	}
 	var result goja.Value
 	if task {
 		result, err = vm.RunScript("task.js", "(async function(){\n"+string(script)+"\n})()")
@@ -189,4 +193,60 @@ func validatePluginScript(data []byte) error {
 		return errors.New("插件不是有效的 JavaScript 脚本")
 	}
 	return nil
+}
+
+func registerPluginTools(vm *goja.Runtime) error {
+	normalize := func(input string) string {
+		s := strings.Join(strings.Fields(input), "")
+		s = strings.NewReplacer("-", "+", "_", "/").Replace(s)
+		return s + strings.Repeat("=", (4-len(s)%4)%4)
+	}
+	api := map[string]any{
+		"normalizeBase64": normalize,
+		"base64Encode": func(s string) string {
+			return base64.StdEncoding.EncodeToString([]byte(s))
+		},
+		"base64UrlEncode": func(s string) string {
+			return base64.RawURLEncoding.EncodeToString([]byte(s))
+		},
+		"base64Decode": func(s string) (string, error) {
+			data, err := base64.StdEncoding.DecodeString(normalize(s))
+			return strings.ToValidUTF8(string(data), "�"), err
+		},
+		"parseYaml": func(s string) (string, error) {
+			var value any
+			if err := yaml.Unmarshal([]byte(s), &value); err != nil {
+				return "", err
+			}
+			data, err := json.Marshal(value)
+			return string(data), err
+		},
+		"encodeYaml": func(s string) (string, error) {
+			var value any
+			if err := json.Unmarshal([]byte(s), &value); err != nil {
+				return "", err
+			}
+			data, err := yaml.Marshal(value)
+			return string(data), err
+		},
+	}
+	if err := vm.Set("__pluginTools", api); err != nil {
+		return err
+	}
+	_, err := vm.RunString(`
+		((tools) => {
+			const stringify = value => tools.encodeYaml(JSON.stringify(value));
+			globalThis.Plugins = {
+				normalizeBase64: tools.normalizeBase64,
+				base64Encode: tools.base64Encode,
+				base64UrlEncode: tools.base64UrlEncode,
+				base64Decode: tools.base64Decode,
+				stringifyNoFolding: stringify,
+				YAML: {parse: text => JSON.parse(tools.parseYaml(text)), stringify}
+			};
+			globalThis.window = globalThis;
+		})(__pluginTools);
+		delete globalThis.__pluginTools;
+	`)
+	return err
 }

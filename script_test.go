@@ -138,3 +138,21 @@ func TestSubscriptionRequestAndUsage(t *testing.T) {
 		t.Fatal("unknown option accepted")
 	}
 }
+
+func TestPluginTools(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tools.js")
+	source := `
+		const value = window.Plugins.YAML.parse("name: 中文😀");
+		const encoded = Plugins.base64UrlEncode(value.name);
+		if (encoded.includes("=")) throw Error("padding");
+		value.name = Plugins.base64Decode(" " + encoded);
+		return Plugins.YAML.parse(Plugins.YAML.stringify(value)).name;
+	`
+	if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := runJavaScript(context.Background(), path, "task", "", true, true)
+	if err != nil || string(got) != `"中文😀"` {
+		t.Fatalf("got %s, err %v", got, err)
+	}
+}
