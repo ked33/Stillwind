@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/nsgo-dev/nsgo"
@@ -15,6 +18,11 @@ func main() {
 		source := core.NewSignal(cx, "")
 		script := core.NewSignal(cx, "")
 		profile := core.NewSignal(cx, "")
+		var activeController func() (controller, error)
+		groups := core.NewSignal(cx, "")
+		mode := core.NewSignal(cx, "")
+		group := core.NewSignal(cx, "")
+		node := core.NewSignal(cx, "")
 		var busy bool
 		var kernel coreProcess
 		cx.OnQuit(func(context.Context) { kernel.close() })
@@ -39,6 +47,25 @@ func main() {
 				})
 			}()
 		}
+		control := func(work func(context.Context, controller) (string, error), done func(string)) {
+			getController := activeController
+			run(func(ctx context.Context) (string, error) {
+				if getController == nil {
+					return "", errors.New("请先启动已导入的配置")
+				}
+				api, err := getController()
+				if err != nil {
+					return "", err
+				}
+				return work(ctx, api)
+			}, done)
+		}
+		input := func(label string, value *core.Signal[string]) core.Node {
+			return core.Input{
+				Placeholder: label, Value: value.Get, OnChange: value.Set,
+				Style: core.Style{Padding: core.All(8), Color: palette.Text},
+			}
+		}
 		action := func(label string, fn func()) core.Node {
 			return core.Text{
 				Content: label, Role: core.RoleButton,
@@ -46,7 +73,7 @@ func main() {
 				OnPress: func(core.PressEvent) { fn() },
 			}
 		}
-		return core.Stack{
+		page := core.Stack{
 			Style: core.Style{FlexGrow: 1, Padding: core.All(24), Gap: 10, Background: palette.Background},
 			Children: []core.Node{
 				core.Text{Content: "Stillwind", Style: core.Style{FontSize: 28, Color: palette.Text}},
@@ -71,15 +98,54 @@ func main() {
 					path := profile.Get()
 					run(func(ctx context.Context) (string, error) {
 						return kernel.start(ctx, path, func(message string) {
-							cx.Post(func() { status.Set(message) })
+							cx.Post(func() {
+								activeController = nil
+								groups.Set("")
+								status.Set(message)
+							})
 						})
-					}, status.Set)
+					}, func(message string) {
+						activeController = sync.OnceValues(func() (controller, error) { return loadController(path) })
+						groups.Set("")
+						status.Set(message)
+					})
 				}),
 				action("停止核心", func() {
 					run(func(context.Context) (string, error) {
 						return "已停止", kernel.stop()
+					}, func(message string) {
+						activeController = nil
+						groups.Set("")
+						status.Set(message)
+					})
+				}),
+				input("代理模式（rule / global / direct）", mode),
+				action("应用代理模式", func() {
+					value := strings.ToLower(strings.TrimSpace(mode.Get()))
+					control(func(ctx context.Context, api controller) (string, error) {
+						return "代理模式已更新", api.setMode(ctx, value)
 					}, status.Set)
 				}),
+				input("代理组名称", group),
+				input("节点名称", node),
+				action("切换节点", func() {
+					groupName, nodeName := group.Get(), node.Get()
+					control(func(ctx context.Context, api controller) (string, error) {
+						return "节点已切换", api.selectProxy(ctx, groupName, nodeName)
+					}, func(message string) {
+						groups.Set("")
+						status.Set(message)
+					})
+				}),
+				action("刷新代理组", func() {
+					control(func(ctx context.Context, api controller) (string, error) {
+						return api.groups(ctx)
+					}, func(summary string) {
+						groups.Set(summary)
+						status.Set("代理组已刷新")
+					})
+				}),
+				core.Text{ContentFunc: groups.Get, Style: core.Style{FontSize: 14, Color: palette.Text}},
 				action("Sub-Store", func() {
 					cx.OpenURL("https://sub.xream.eu.org/", func(opened bool) {
 						if !opened {
@@ -90,5 +156,6 @@ func main() {
 				core.Text{ContentFunc: status.Get, Role: core.RoleStatus, Style: core.Style{FontSize: 14, Color: palette.Text}},
 			},
 		}
-	}, nsgo.WindowSize(540, 480))
+		return core.Scroll{Style: core.Style{FlexGrow: 1, Background: palette.Background}, Children: []core.Node{page}}
+	}, nsgo.WindowSize(540, 640))
 }

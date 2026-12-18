@@ -6,6 +6,8 @@ Windows 当前支持通过文件路径或订阅 URL 导入完整 Mihomo YAML，�
 
 导入配置时可以填写本地 JavaScript 文件路径。脚本定义 `onGenerate(config)` 并返回配置对象，支持在本次执行中完成的 Promise。脚本通过普通 JavaScript 操作配置对象，当前宿主只提供 JavaScript 内建对象。由本地 YAML 生成的文件保存在原目录，供 Mihomo 解析相对引用。
 
+Windows 核心启动后，可通过配置中的本机 HTTP 控制器查询代理组、切换节点和设置代理模式。请在配置中指定 `external-controller: 127.0.0.1:9090`，Stillwind 会读取同一配置中的 `secret`。
+
 在 GitHub Actions 的对应构建记录下载产物。Windows 请解压整个便携包后运行 Stillwind。Android APK 供测试使用。
 
 源码以 GPL-3.0 发布。
