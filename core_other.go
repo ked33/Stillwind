@@ -36,3 +36,7 @@ func (*coreProcess) validateProfile(context.Context, string) error {
 func (*coreProcess) startAndroid(context.Context, string, string, func(string)) (string, error) {
 	return "", errors.New("此平台不使用 Android VPN")
 }
+
+func (*coreProcess) systemProxySettings() (bool, string, string) {
+	return false, "", ""
+}

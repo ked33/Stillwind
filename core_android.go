@@ -171,3 +171,7 @@ func (*coreProcess) validateProfile(ctx context.Context, path string) error {
 	_, err = readAndroidTUNOptions(document)
 	return err
 }
+
+func (*coreProcess) systemProxySettings() (bool, string, string) {
+	return false, "", ""
+}

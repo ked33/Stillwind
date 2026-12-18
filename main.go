@@ -235,7 +235,7 @@ func main() {
 			}
 			return message, err
 		}
-		startKernel := func(forceTUN bool) {
+		startKernel := func(forceTUN, autoProxy bool, kind, bypass string) {
 			path := profile.Get()
 			exit := new(atomic.Pointer[string])
 			onExit := func(message string) {
@@ -258,7 +258,6 @@ func main() {
 				status.Set(message)
 			}
 			if runtime.GOOS != "android" {
-				autoProxy, kind, bypass := autoSystemProxy.Get(), systemProxyKind.Get(), systemProxyBypass.Get()
 				run(func(ctx context.Context) (string, error) {
 					return startWindowsCore(ctx, path, forceTUN, autoProxy, kind, bypass, onExit)
 				}, activate)
@@ -292,6 +291,9 @@ func main() {
 					}, activate)
 				})
 			})
+		}
+		startSelectedCore := func(forceTUN bool) {
+			startKernel(forceTUN, autoSystemProxy.Get(), systemProxyKind.Get(), systemProxyBypass.Get())
 		}
 		page := core.Stack{
 			Style: core.Style{FlexGrow: 1, Padding: core.All(24), Gap: 10, Background: palette.Background},
@@ -469,7 +471,7 @@ func main() {
 						})
 					})
 				}),
-				action("启动核心", func() { startKernel(false) }),
+				action("启动核心", func() { startSelectedCore(false) }),
 				action("停止核心", func() {
 					run(func(context.Context) (string, error) {
 						return "已停止", kernel.stop()
@@ -811,14 +813,18 @@ func main() {
 				action("用选中的配置重启 Windows 核心", func() {
 					path := profile.Get()
 					forceTUN := activeTUN
+					autoProxy, kind, bypass := autoSystemProxy.Get(), systemProxyKind.Get(), systemProxyBypass.Get()
 					run(func(ctx context.Context) (string, error) {
 						if err := kernel.validateProfile(ctx, path); err != nil {
 							return "", err
 						}
+						if enabled, activeKind, activeBypass := kernel.systemProxySettings(); enabled {
+							autoProxy, kind, bypass = true, activeKind, activeBypass
+						}
 						return "已停止旧核心，正在重新启动…", kernel.stop()
 					}, func(message string) {
 						clearActiveCore(message)
-						startKernel(forceTUN)
+						startKernel(forceTUN, autoProxy, kind, bypass)
 					})
 				}),
 				input("运行时 Windows TUN 网卡名称", tunDevice),
@@ -829,7 +835,7 @@ func main() {
 						return "已提交 Windows TUN 设置", api.patchNetwork(ctx, "", device, stack)
 					}, status.Set)
 				}),
-				action("以 Windows TUN 模式启动", func() { startKernel(true) }),
+				action("以 Windows TUN 模式启动", func() { startSelectedCore(true) }),
 				action("用 Mihomo 校验选中的配置", func() {
 					path := profile.Get()
 					run(func(ctx context.Context) (string, error) {

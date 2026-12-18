@@ -31,6 +31,8 @@ type proxyRegistry struct {
 type proxyLease struct {
 	previous proxyRegistry
 	applied proxyRegistry
+	kind string
+	bypass string
 }
 
 func proxySnapshot(key registry.Key) (proxyRegistry, error) {
@@ -191,9 +193,18 @@ func (p *coreProcess) enableSystemProxy(ctx context.Context, kind, bypass string
 		notifyProxyChange()
 		return errors.Join(err, restoreErr)
 	}
-	p.proxy = &proxyLease{previous: old, applied: applied}
+	p.proxy = &proxyLease{previous: old, applied: applied, kind: kind, bypass: bypass}
 	notifyProxyChange()
 	return nil
+}
+
+func (p *coreProcess) systemProxySettings() (enabled bool, kind, bypass string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.proxy == nil {
+		return false, "", ""
+	}
+	return true, p.proxy.kind, p.proxy.bypass
 }
 
 func (p *coreProcess) disableSystemProxy() error {
