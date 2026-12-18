@@ -28,3 +28,7 @@ func (*coreProcess) disableSystemProxy() error {
 func (*coreProcess) logSnapshot() string { return "" }
 
 func (*coreProcess) clearLogs() {}
+
+func (*coreProcess) validateProfile(context.Context, string) error {
+	return errors.New("Android Mihomo 校验尚未接入")
+}

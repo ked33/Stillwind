@@ -260,6 +260,12 @@ func main() {
 		}
 		if runtime.GOOS == "windows" {
 			page.Children = append(page.Children,
+				action("用 Mihomo 校验选中的配置", func() {
+					path := profile.Get()
+					run(func(ctx context.Context) (string, error) {
+						return "Mihomo 配置校验通过", kernel.validateProfile(ctx, path)
+					}, status.Set)
+				}),
 				action("启用 Windows 系统代理", func() {
 					run(func(context.Context) (string, error) {
 						return "系统代理已启用", kernel.enableSystemProxy()

@@ -32,19 +32,15 @@ func (p *coreProcess) start(ctx context.Context, profile string, exited func(str
 	if p.cmd != nil {
 		return "", errors.New("核心已启动，请先停止")
 	}
-	app, err := os.Executable()
+	binary, err := mihomoBinary()
 	if err != nil {
 		return "", err
 	}
-	binary := filepath.Join(filepath.Dir(app), "mihomo.exe")
-	dir := filepath.Dir(profile)
-	check := exec.CommandContext(ctx, binary, "-d", dir, "-f", profile, "-t")
 	p.logs.clear()
-	check.Stdout, check.Stderr = &p.logs, &p.logs
-	check.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	if err := check.Run(); err != nil {
-		return "", errors.New("Mihomo 配置校验失败，请查看核心日志，并检查核心文件及相对路径引用")
+	if err := p.checkProfile(ctx, binary, profile); err != nil {
+		return "", err
 	}
+	dir := filepath.Dir(profile)
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -103,3 +99,35 @@ func (p *coreProcess) stopLocked() error {
 func (p *coreProcess) logSnapshot() string { return p.logs.snapshot() }
 
 func (p *coreProcess) clearLogs() { p.logs.clear() }
+
+func mihomoBinary() (string, error) {
+	app, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(app), "mihomo.exe"), nil
+}
+
+func (p *coreProcess) checkProfile(ctx context.Context, binary, profile string) error {
+	check := exec.CommandContext(ctx, binary, "-d", filepath.Dir(profile), "-f", profile, "-t")
+	check.Stdout, check.Stderr = &p.logs, &p.logs
+	check.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	if err := check.Run(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.New("Mihomo 配置校验失败，请查看核心日志，并检查核心文件及相对路径引用")
+	}
+	return nil
+}
+
+func (p *coreProcess) validateProfile(ctx context.Context, profile string) error {
+	if profile == "" {
+		return errors.New("请先选中配置")
+	}
+	binary, err := mihomoBinary()
+	if err != nil {
+		return err
+	}
+	return p.checkProfile(ctx, binary, profile)
+}
