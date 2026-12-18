@@ -547,6 +547,21 @@ func main() {
 				core.Text{ContentFunc: logs.Get, Style: core.Style{FontSize: 13, Color: palette.Text}},
 			)
 		}
+		if runtime.GOOS == "android" {
+			page.Children = append(page.Children, action("请求 Android VPN 授权", func() {
+				cx.CallHost("stillwind.vpn.prepare", nil, func(result any, err error) {
+					if err != nil {
+						status.Set("VPN 授权请求失败：" + err.Error())
+						return
+					}
+					if granted, _ := result.(bool); !granted {
+						status.Set("系统未授予 VPN 权限")
+						return
+					}
+					status.Set("已取得 VPN 授权")
+				})
+			}))
+		}
 		return core.Scroll{Style: core.Style{FlexGrow: 1, Background: palette.Background}, Children: []core.Node{page}}
 	}, nsgo.WindowSize(540, 640))
 }
