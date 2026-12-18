@@ -490,8 +490,8 @@ func (loader *pluginModuleLoader) buildGraph(ctx context.Context, entry string, 
 	if len(result.OutputFiles[0].Contents) > maxPluginModuleBytes {
 		return "", nil, errors.New("模块输出超过 8 MiB")
 	}
-	code, err := wrapPluginModuleBundle(result.OutputFiles[0].Contents)
-	return code, graph, err
+	code, wrapErr := wrapPluginModuleBundle(result.OutputFiles[0].Contents)
+	return code, graph, wrapErr
 }
 
 func wrapPluginModuleBundle(source []byte) (string, error) {
