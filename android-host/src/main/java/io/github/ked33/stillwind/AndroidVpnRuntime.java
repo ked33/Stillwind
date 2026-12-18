@@ -56,7 +56,7 @@ final class AndroidVpnRuntime implements AutoCloseable {
         callback=new ConnectivityManager.NetworkCallback(){
             @Override public void onAvailable(Network network){synchronized(networks){networks.put(network,new LinkProperties());}changed();}
             @Override public void onLost(Network network){synchronized(networks){networks.remove(network);}changed();}
-            @Override public void onLinkPropertiesChanged(Network network,LinkProperties properties){synchronized(networks){networks.put(network,new LinkProperties(properties));}changed();}
+            @Override public void onLinkPropertiesChanged(Network network,LinkProperties properties){synchronized(networks){networks.put(network,properties);}changed();}
         };
         screen=new BroadcastReceiver(){@Override public void onReceive(Context context,Intent intent){interactive=Intent.ACTION_SCREEN_ON.equals(intent.getAction());schedule(0);}};
         try{connectivity.registerNetworkCallback(new NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(),callback);}catch(RuntimeException error){android.util.Log.w("StillwindVpn","Network observation unavailable");}
