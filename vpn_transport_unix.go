@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"net"
@@ -54,13 +55,23 @@ func verifyVPNSocketUID(conn *net.UnixConn) error {
 	return errors.Join(err, opErr)
 }
 
-func (vpn *vpnTransport) receiveTUN() (int, error) {
+func (vpn *vpnTransport) receiveTUN(options androidTUNOptions) (int, error) {
 	vpn.mu.Lock()
 	defer vpn.mu.Unlock()
-	if err := vpn.conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+	if err := vpn.conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		return -1, err
 	}
-	defer vpn.conn.SetReadDeadline(time.Time{})
+	defer vpn.conn.SetDeadline(time.Time{})
+	request := [3]byte{'4'}
+	if options.IPv6 {
+		request[0] = '6'
+	}
+	binary.BigEndian.PutUint16(request[1:], uint16(options.MTU))
+	if n, err := vpn.conn.Write(request[:]); err != nil {
+		return -1, err
+	} else if n != len(request) {
+		return -1, io.ErrShortWrite
+	}
 
 	var header [1]byte
 	oob := make([]byte, unix.CmsgSpace(8))

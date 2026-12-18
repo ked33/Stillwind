@@ -12,7 +12,11 @@ func TestAndroidVPNProfileUsesServiceDescriptor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := androidVPNProfile(document, 42)
+	options, err := readAndroidTUNOptions(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := androidVPNProfile(document, 42, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,5 +34,37 @@ func TestAndroidVPNProfileUsesServiceDescriptor(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "path: ./remote.yaml") {
 		t.Fatal("provider path was lost")
+	}
+}
+
+func TestAndroidTUNOptionsMatchAddressFamily(t *testing.T) {
+	for _, tc := range []struct {
+		source string
+		ipv6 bool
+		mtu int
+	}{
+		{"mode: rule", true, 1500},
+		{"ipv6: false\ntun:\n  mtu: 1200", false, 1200},
+		{"ipv6: true\ntun:\n  mtu: 1280", true, 1280},
+	} {
+		document, err := parseProfileYAML([]byte(tc.source))
+		if err != nil {
+			t.Fatal(err)
+		}
+		options, err := readAndroidTUNOptions(document)
+		if err != nil || options.IPv6 != tc.ipv6 || options.MTU != tc.mtu {
+			t.Fatalf("options = %+v, %v for %s", options, err, tc.source)
+		}
+		data, err := androidVPNProfile(document, 42, options)
+		if err != nil || strings.Contains(string(data), "fdfe:dcba:9876::1/126") != tc.ipv6 {
+			t.Fatalf("address mismatch: %s, %v", data, err)
+		}
+	}
+	document, err := parseProfileYAML([]byte("ipv6: true\ntun:\n  mtu: 1200"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readAndroidTUNOptions(document); err == nil {
+		t.Fatal("accepted IPv6 MTU below 1280")
 	}
 }

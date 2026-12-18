@@ -11,6 +11,7 @@ import android.net.VpnService;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
 
+import java.io.DataInputStream;
 import java.io.FileDescriptor;
 import java.io.IOException;
 import java.io.InputStream;
@@ -67,14 +68,25 @@ public final class StillwindVpnService extends VpnService {
                     if (stopping || socket.getPeerCredentials().getUid() != Process.myUid()) return;
                     client = socket;
                 }
-                ParcelFileDescriptor device = new Builder()
+                socket.setSoTimeout(5000);
+                DataInputStream request = new DataInputStream(socket.getInputStream());
+                int family = request.readUnsignedByte();
+                int mtu = request.readUnsignedShort();
+                if ((family != '4' && family != '6') || mtu < (family == '6' ? 1280 : 576) || mtu > 9000) {
+                    return;
+                }
+                Builder builder = new Builder()
                         .setSession("Stillwind")
-                        .setMtu(1500)
+                        .setMtu(mtu)
                         .addAddress("172.30.0.1", 30)
                         .addRoute("0.0.0.0", 0)
                         .addDnsServer("1.1.1.1")
-                        .addDisallowedApplication(getPackageName())
-                        .establish();
+                        .addDisallowedApplication(getPackageName());
+                if (family == '6') {
+                    builder.addAddress("fdfe:dcba:9876::1", 126)
+                            .addRoute("::", 0);
+                }
+                ParcelFileDescriptor device = builder.establish();
                 if (device == null) return;
                 synchronized (state) {
                     if (stopping) {
@@ -86,6 +98,7 @@ public final class StillwindVpnService extends VpnService {
                     socket.getOutputStream().write('T');
                     socket.setFileDescriptorsForSend(null);
                 }
+                socket.setSoTimeout(0);
                 protectSockets(socket);
             }
         } catch (Exception failure) {

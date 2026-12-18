@@ -51,6 +51,10 @@ func (p *coreProcess) startAndroid(ctx context.Context, profile, socket string, 
 	if err != nil {
 		return "", err
 	}
+	options, err := readAndroidTUNOptions(document)
+	if err != nil {
+		return "", err
+	}
 	link, err := waitForVPNService(ctx, socket)
 	if err != nil {
 		return "", err
@@ -61,11 +65,11 @@ func (p *coreProcess) startAndroid(ctx context.Context, profile, socket string, 
 			link.close()
 		}
 	}()
-	fd, err := link.receiveTUN()
+	fd, err := link.receiveTUN(options)
 	if err != nil {
 		return "", err
 	}
-	data, err := androidVPNProfile(document, fd)
+	data, err := androidVPNProfile(document, fd, options)
 	if err != nil {
 		unix.Close(fd)
 		return "", err
