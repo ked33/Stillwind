@@ -212,7 +212,10 @@ func (store pluginLibrary) refresh(ctx context.Context, number string) error {
 	if err != nil {
 		return err
 	}
-	plugin := store.plugins[index]
+	return store.refreshPlugin(ctx, store.plugins[index])
+}
+
+func (store pluginLibrary) refreshPlugin(ctx context.Context, plugin installedPlugin) error {
 	if plugin.Source == "" {
 		return errors.New("此插件未登记更新来源，请重新安装")
 	}
@@ -234,6 +237,29 @@ func (store pluginLibrary) refresh(ctx context.Context, number string) error {
 		return err
 	}
 	return os.Rename(file.Name(), path)
+}
+
+func (store pluginLibrary) refreshAll(ctx context.Context) (string, error) {
+	var updated, failed, skipped int
+	for _, plugin := range store.plugins {
+		if ctx.Err() != nil {
+			break
+		}
+		if plugin.Source == "" {
+			skipped++
+			continue
+		}
+		if err := store.refreshPlugin(ctx, plugin); err != nil {
+			failed++
+		} else {
+			updated++
+		}
+	}
+	summary := fmt.Sprintf("插件更新成功 %d 个，失败 %d 个，未登记来源 %d 个", updated, failed, skipped)
+	if ctx.Err() != nil {
+		summary += " · 已停止剩余更新"
+	}
+	return summary, nil
 }
 
 func (store *pluginLibrary) configureHooks(number, hooks string) error {

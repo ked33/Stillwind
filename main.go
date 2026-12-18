@@ -732,6 +732,15 @@ func main() {
 						return store.refresh(ctx, number)
 					})
 				}),
+				action("更新全部已登记来源的插件", func() {
+					run(func(ctx context.Context) (string, error) {
+						store, err := openPluginLibrary()
+						if err != nil {
+							return "", err
+						}
+						return store.refreshAll(ctx)
+					}, status.Set)
+				}),
 				action("为指定插件添加 onTask 计划", func() {
 					number, expression := pluginNumber.Get(), taskCron.Get()
 					changeTasks(func(tasks []scheduledTask) ([]scheduledTask, error) {

@@ -98,7 +98,15 @@ func (library profileLibrary) summary() string {
 		if index == library.Selected {
 			marker = "•"
 		}
-		fmt.Fprintf(&text, "%s %d. %s\n", marker, index+1, profile.Name)
+		fmt.Fprintf(&text, "%s %d. %s", marker, index+1, profile.Name)
+		if isSubscriptionSource(profile.Source) {
+			if profile.SubscriptionPaused {
+				text.WriteString(" [批量刷新已暂停]")
+			} else {
+				text.WriteString(" [订阅]")
+			}
+		}
+		text.WriteByte('\n')
 	}
 	return strings.TrimSpace(text.String())
 }
