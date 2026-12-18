@@ -42,6 +42,9 @@ jobs:
       - name: Build Windows application
         if: matrix.target == 'windows_x64'
         run: go run github.com/nsgo-dev/nsgo/cmd/nsgo build -target windows_x64
+      - name: Use Mihomo's Android dependency override
+        if: matrix.target == 'android_arm64'
+        run: go mod edit -replace google.golang.org/protobuf=github.com/metacubex/protobuf-go@v0.0.0-20260306035419-7ceee0674686
       - name: Build Android NSGo library
         if: matrix.target == 'android_arm64'
         run: go run github.com/nsgo-dev/nsgo/cmd/nsgo build -embed -target android_arm64

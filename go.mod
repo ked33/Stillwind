@@ -8,3 +8,4 @@ require gopkg.in/yaml.v3 v3.0.1
 require github.com/dop251/goja v0.0.0-20261217183848-33019b5bd0fd
 require golang.org/x/sys v0.51.0
 require github.com/robfig/cron/v3 v3.0.1
+require github.com/metacubex/mihomo v1.19.35

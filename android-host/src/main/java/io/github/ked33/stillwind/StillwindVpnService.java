@@ -48,14 +48,14 @@ public final class StillwindVpnService extends VpnService {
         startForeground(NOTIFICATION_ID, notification());
         synchronized (state) {
             if (worker == null && !stopping) {
-                worker = new Thread(() -> serve(name, startId), "Stillwind VPN");
+                worker = new Thread(() -> serve(name), "Stillwind VPN");
                 worker.start();
             }
         }
         return START_NOT_STICKY;
     }
 
-    private void serve(String name, int startId) {
+    private void serve(String name) {
         try {
             LocalServerSocket listener;
             synchronized (state) {
@@ -72,7 +72,7 @@ public final class StillwindVpnService extends VpnService {
                         .setMtu(1500)
                         .addAddress("172.30.0.1", 30)
                         .addRoute("0.0.0.0", 0)
-                        .addDnsServer("172.30.0.2")
+                        .addDnsServer("1.1.1.1")
                         .addDisallowedApplication(getPackageName())
                         .establish();
                 if (device == null) return;

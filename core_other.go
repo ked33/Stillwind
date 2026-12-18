@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !android
 
 package main
 
@@ -31,4 +31,8 @@ func (*coreProcess) clearLogs() {}
 
 func (*coreProcess) validateProfile(context.Context, string) error {
 	return errors.New("Android Mihomo 校验尚未接入")
+}
+
+func (*coreProcess) startAndroid(context.Context, string, string, func(string)) (string, error) {
+	return "", errors.New("此平台不使用 Android VPN")
 }

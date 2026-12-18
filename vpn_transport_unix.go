@@ -79,7 +79,7 @@ func (vpn *vpnTransport) receiveTUN() (int, error) {
 			descriptors = append(descriptors, rights...)
 		}
 	}
-	if n != 1 || header[0] != 'T' || flags&unix.MSG_CTRUNC != 0 || len(descriptors) != 1 {
+	if n != 1 || header[0] != 'T' || flags&unix.MSG_CTRUNC != 0 || len(descriptors) != 1 || descriptors[0] <= 0 {
 		for _, fd := range descriptors {
 			_ = unix.Close(fd)
 		}
@@ -123,5 +123,28 @@ func (vpn *vpnTransport) protect(_ string, _ string, socket syscall.RawConn) err
 }
 
 func (vpn *vpnTransport) close() error {
+	if raw, err := vpn.conn.SyscallConn(); err == nil {
+		_ = raw.Control(func(fd uintptr) { _ = unix.Shutdown(int(fd), unix.SHUT_RDWR) })
+	}
 	return vpn.conn.Close()
+}
+
+func (vpn *vpnTransport) waitForDisconnect() {
+	raw, err := vpn.conn.SyscallConn()
+	if err != nil {
+		return
+	}
+	descriptor := -1
+	if err := raw.Control(func(fd uintptr) {
+		descriptor, _ = unix.FcntlInt(fd, unix.F_DUPFD_CLOEXEC, 0)
+	}); err != nil || descriptor < 0 {
+		return
+	}
+	defer unix.Close(descriptor)
+	poll := []unix.PollFd{{Fd: int32(descriptor), Events: unix.POLLRDHUP}}
+	for {
+		if _, err := unix.Poll(poll, -1); !errors.Is(err, unix.EINTR) {
+			return
+		}
+	}
 }

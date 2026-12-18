@@ -180,19 +180,48 @@ func main() {
 		}
 		startKernel := func(forceTUN bool) {
 			path := profile.Get()
-			run(func(ctx context.Context) (string, error) {
-				return kernel.start(ctx, path, forceTUN, func(message string) {
-					cx.Post(func() {
-						activeController = nil
-						connections.Set("")
-						groups.Set("")
-						status.Set(message)
-					})
+			onExit := func(message string) {
+				cx.Post(func() {
+					activeController = nil
+					connections.Set("")
+					groups.Set("")
+					status.Set(message)
 				})
-			}, func(message string) {
+			}
+			activate := func(message string) {
 				activeController = sync.OnceValues(func() (controller, error) { return loadController(path) })
 				groups.Set("")
 				status.Set(message)
+			}
+			if runtime.GOOS != "android" {
+				run(func(ctx context.Context) (string, error) {
+					return kernel.start(ctx, path, forceTUN, onExit)
+				}, activate)
+				return
+			}
+			if busy || activeController != nil {
+				return
+			}
+			if path == "" {
+				status.Set("请先选中配置")
+				return
+			}
+			busy = true
+			status.Set("正在启动 Android VPN…")
+			cx.CallHost("stillwind.vpn.start", nil, func(result any, err error) {
+				busy = false
+				if err != nil {
+					status.Set(err.Error())
+					return
+				}
+				socket, _ := result.(string)
+				run(func(ctx context.Context) (string, error) {
+					message, err := kernel.startAndroid(ctx, path, socket, onExit)
+					if err != nil {
+						cx.Post(func() { cx.CallHost("stillwind.vpn.stop", nil, nil) })
+					}
+					return message, err
+				}, activate)
 			})
 		}
 		page := core.Stack{

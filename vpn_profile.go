@@ -8,7 +8,7 @@ import (
 )
 
 var androidServiceOwnedTUNFields = map[string]struct{}{
-	"device": {}, "file-descriptor": {},
+	"device": {}, "file-descriptor": {}, "inet4-address": {}, "inet6-address": {},
 	"auto-route": {}, "auto-redirect": {}, "auto-detect-interface": {}, "strict-route": {},
 	"iproute2-table-index": {}, "iproute2-rule-index": {},
 	"auto-redirect-input-mark": {}, "auto-redirect-output-mark": {},
@@ -24,7 +24,7 @@ var androidServiceOwnedTUNFields = map[string]struct{}{
 // Android's VpnService owns the interface, routes and per-app policy.
 // The descriptor is supplied by the service after it establishes the interface.
 func androidVPNProfile(document *yaml.Node, descriptor int) ([]byte, error) {
-	if descriptor < 0 {
+	if descriptor <= 0 {
 		return nil, errors.New("Android VPN 文件描述符无效")
 	}
 	root := document.Content[0]
@@ -59,6 +59,10 @@ func androidVPNProfile(document *yaml.Node, descriptor int) ([]byte, error) {
 	} {
 		appendYAMLField(tun, field.name, &yaml.Node{Kind: yaml.ScalarNode, Tag: field.tag, Value: field.value})
 	}
+	address := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Content: []*yaml.Node{
+		{Kind: yaml.ScalarNode, Tag: "!!str", Value: "172.30.0.1/30"},
+	}}
+	appendYAMLField(tun, "inet4-address", address)
 	data, err := yaml.Marshal(document)
 	if len(data) > maxProfileBytes {
 		return nil, errors.New("生成配置超过 8 MiB")

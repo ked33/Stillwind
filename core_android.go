@@ -1,0 +1,158 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/metacubex/mihomo/component/dialer"
+	C "github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/hub"
+	"github.com/metacubex/mihomo/hub/executor"
+	"github.com/metacubex/mihomo/listener"
+	"golang.org/x/sys/unix"
+)
+
+var androidVPNLink atomic.Pointer[vpnTransport]
+
+func init() {
+	dialer.DefaultSocketHook = func(network, address string, conn syscall.RawConn) error {
+		if link := androidVPNLink.Load(); link != nil {
+			return link.protect(network, address, conn)
+		}
+		return nil
+	}
+}
+
+type coreProcess struct {
+	mu sync.Mutex
+	link *vpnTransport
+	closed bool
+}
+
+func (p *coreProcess) start(context.Context, string, bool, func(string)) (string, error) {
+	return "", errors.New("请通过 Android VPN 服务启动核心")
+}
+
+func (p *coreProcess) startAndroid(ctx context.Context, profile, socket string, exited func(string)) (string, error) {
+	if profile == "" {
+		return "", errors.New("请先选中配置")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || p.link != nil {
+		return "", errors.New("VPN 已连接或应用正在退出")
+	}
+	document, err := openProfileDocument(profile)
+	if err != nil {
+		return "", err
+	}
+	link, err := waitForVPNService(ctx, socket)
+	if err != nil {
+		return "", err
+	}
+	transferred := false
+	defer func() {
+		if !transferred {
+			link.close()
+		}
+	}()
+	fd, err := link.receiveTUN()
+	if err != nil {
+		return "", err
+	}
+	data, err := androidVPNProfile(document, fd)
+	if err != nil {
+		unix.Close(fd)
+		return "", err
+	}
+	C.SetHomeDir(filepath.Dir(profile))
+	C.SetConfig(profile)
+	androidVPNLink.Store(link)
+	config, err := executor.ParseWithBytes(data)
+	if err != nil {
+		androidVPNLink.Store(nil)
+		unix.Close(fd)
+		return "", errors.New("Mihomo 无法解析 Android VPN 配置")
+	}
+	hub.ApplyConfig(config)
+	if active := listener.GetTunConf(); !active.Enable || active.FileDescriptor != fd {
+		executor.Shutdown()
+		androidVPNLink.Store(nil)
+		return "", errors.New("Mihomo 未成功接入 TUN")
+	}
+	p.link = link
+	transferred = true
+	go func() {
+		link.waitForDisconnect()
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.link == link {
+			p.stopLocked()
+			exited("Android VPN 已断开")
+		}
+	}()
+	return "Android VPN 已连接", nil
+}
+
+func waitForVPNService(ctx context.Context, socket string) (*vpnTransport, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for {
+		link, err := dialVPNTransport(ctx, socket)
+		if err == nil {
+			return link, nil
+		}
+		timer := time.NewTimer(50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, errors.New("Android VPN 服务未就绪")
+		case <-timer.C:
+		}
+	}
+}
+
+func (p *coreProcess) stopLocked() {
+	if p.link == nil {
+		return
+	}
+	link := p.link
+	p.link = nil
+	link.close()
+	executor.Shutdown()
+	androidVPNLink.Store(nil)
+}
+
+func (p *coreProcess) stop() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.stopLocked()
+	return nil
+}
+
+func (p *coreProcess) close() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.closed = true
+	p.stopLocked()
+}
+
+func (*coreProcess) enableSystemProxy() error {
+	return errors.New("Android 通过 VPN 接管设备流量")
+}
+
+func (*coreProcess) disableSystemProxy() error {
+	return errors.New("Android 通过 VPN 接管设备流量")
+}
+
+func (*coreProcess) logSnapshot() string { return "" }
+func (*coreProcess) clearLogs() {}
+
+func (*coreProcess) validateProfile(context.Context, string) error {
+	return errors.New("Android VPN 在启动时校验配置")
+}
