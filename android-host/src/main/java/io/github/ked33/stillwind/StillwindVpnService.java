@@ -16,6 +16,7 @@ import java.io.FileDescriptor;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 
 public final class StillwindVpnService extends VpnService {
     static final String START = "io.github.ked33.stillwind.vpn.START";
@@ -80,11 +81,36 @@ public final class StillwindVpnService extends VpnService {
                         .setMtu(mtu)
                         .addAddress("172.30.0.1", 30)
                         .addRoute("0.0.0.0", 0)
-                        .addDnsServer("1.1.1.1")
-                        .addDisallowedApplication(getPackageName());
+                        .addDnsServer("1.1.1.1");
                 if (family == '6') {
                     builder.addAddress("fdfe:dcba:9876::1", 126)
                             .addRoute("::", 0);
+                }
+                int packageMode = request.readUnsignedByte();
+                int packageCount = request.readUnsignedByte();
+                if (packageMode > 1 || packageCount > 128 || (packageMode == 1 && packageCount == 0)) {
+                    return;
+                }
+                if (packageMode == 0) {
+                    builder.addDisallowedApplication(getPackageName());
+                }
+                for (int i = 0; i < packageCount; i++) {
+                    byte[] nameBytes = new byte[request.readUnsignedByte()];
+                    request.readFully(nameBytes);
+                    String packageName = new String(nameBytes, StandardCharsets.UTF_8);
+                    if (getPackageName().equals(packageName)) {
+                        if (packageMode == 1) return;
+                        continue;
+                    }
+                    if (packageMode == 1) {
+                        builder.addAllowedApplication(packageName);
+                    } else {
+                        try {
+                            builder.addDisallowedApplication(packageName);
+                        } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
+                            // An absent app cannot contribute traffic to this session.
+                        }
+                    }
                 }
                 ParcelFileDescriptor device = builder.establish();
                 if (device == null) return;

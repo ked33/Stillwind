@@ -68,3 +68,21 @@ func TestAndroidTUNOptionsMatchAddressFamily(t *testing.T) {
 		t.Fatal("accepted IPv6 MTU below 1280")
 	}
 }
+
+func TestAndroidTUNOptionsPackagePolicy(t *testing.T) {
+	doc, err := parseProfileYAML([]byte("tun:\n  include-package: [example.app]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	options, err := readAndroidTUNOptions(doc)
+	if err != nil || !options.OnlyPackages || len(options.Packages) != 1 || options.Packages[0] != "example.app" {
+		t.Fatalf("invalid options %+v, %v", options, err)
+	}
+	doc, err = parseProfileYAML([]byte("tun:\n  include-package: [example.app]\n  exclude-package: [other.app]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readAndroidTUNOptions(doc); err == nil {
+		t.Fatal("accepted allow and deny policies together")
+	}
+}

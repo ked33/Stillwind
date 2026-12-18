@@ -42,13 +42,22 @@ func TestVPNTransportReceivesDescriptor(t *testing.T) {
 			finished <- err
 			return
 		}
-		var request [3]byte
+		var request [5]byte
 		if _, err := io.ReadFull(peer, request[:]); err != nil {
 			finished <- err
 			return
 		}
-		if request != [3]byte{'6', 5, 0} {
+		if request != [5]byte{'6', 5, 0, 1, 1} {
 			finished <- fmt.Errorf("unexpected tunnel options %v", request)
+			return
+		}
+		var name [12]byte
+		if _, err := io.ReadFull(peer, name[:]); err != nil {
+			finished <- err
+			return
+		}
+		if name[0] != 11 || string(name[1:]) != "example.app" {
+			finished <- fmt.Errorf("unexpected package frame %v", name)
 			return
 		}
 		_, _, err = peer.WriteMsgUnix([]byte{'T'}, unix.UnixRights(int(device.Fd())), nil)
@@ -62,7 +71,7 @@ func TestVPNTransportReceivesDescriptor(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer link.close()
-	descriptor, err := link.receiveTUN(androidTUNOptions{IPv6: true, MTU: 1280})
+	descriptor, err := link.receiveTUN(androidTUNOptions{IPv6: true, MTU: 1280, OnlyPackages: true, Packages: []string{"example.app"}})
 	if err != nil {
 		t.Fatal(err)
 	}

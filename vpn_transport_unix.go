@@ -62,12 +62,19 @@ func (vpn *vpnTransport) receiveTUN(options androidTUNOptions) (int, error) {
 		return -1, err
 	}
 	defer vpn.conn.SetDeadline(time.Time{})
-	request := [3]byte{'4'}
+	request := []byte{'4', 0, 0, 0, byte(len(options.Packages))}
 	if options.IPv6 {
 		request[0] = '6'
 	}
-	binary.BigEndian.PutUint16(request[1:], uint16(options.MTU))
-	if n, err := vpn.conn.Write(request[:]); err != nil {
+	binary.BigEndian.PutUint16(request[1:3], uint16(options.MTU))
+	if options.OnlyPackages {
+		request[3] = 1
+	}
+	for _, name := range options.Packages {
+		request = append(request, byte(len(name)))
+		request = append(request, name...)
+	}
+	if n, err := vpn.conn.Write(request); err != nil {
 		return -1, err
 	} else if n != len(request) {
 		return -1, io.ErrShortWrite

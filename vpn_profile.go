@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"regexp"
 	"strconv"
 
 	"gopkg.in/yaml.v3"
@@ -24,12 +25,20 @@ var androidServiceOwnedTUNFields = map[string]struct{}{
 type androidTUNOptions struct {
 	IPv6 bool
 	MTU  int
+	OnlyPackages bool
+	Packages []string
 }
+
+var androidPackageName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$`)
 
 func readAndroidTUNOptions(document *yaml.Node) (androidTUNOptions, error) {
 	settings := struct {
 		IPv6 bool
-		TUN struct{ MTU int }
+		TUN struct {
+			MTU int
+			Include []string `yaml:"include-package"`
+			Exclude []string `yaml:"exclude-package"`
+		}
 	}{IPv6: true}
 	if err := document.Decode(&settings); err != nil {
 		return androidTUNOptions{}, errors.New("无法读取 Android VPN 的 IPv6 或 MTU 设置")
@@ -44,7 +53,23 @@ func readAndroidTUNOptions(document *yaml.Node) (androidTUNOptions, error) {
 	if settings.TUN.MTU < minimum || settings.TUN.MTU > 9000 {
 		return androidTUNOptions{}, errors.New("Android VPN 的 MTU 超出所选地址族的范围")
 	}
-	return androidTUNOptions{IPv6: settings.IPv6, MTU: settings.TUN.MTU}, nil
+	only := len(settings.TUN.Include) > 0
+	if only && len(settings.TUN.Exclude) > 0 {
+		return androidTUNOptions{}, errors.New("Android VPN 的应用允许名单和排除名单不能同时使用")
+	}
+	packages := settings.TUN.Exclude
+	if only {
+		packages = settings.TUN.Include
+	}
+	if len(packages) > 128 {
+		return androidTUNOptions{}, errors.New("Android VPN 应用名单最多支持 128 项")
+	}
+	for _, name := range packages {
+		if len(name) > 255 || !androidPackageName.MatchString(name) || (only && name == "io.github.ked33.stillwind") {
+			return androidTUNOptions{}, errors.New("Android VPN 应用名单含有无效包名或包含 Stillwind")
+		}
+	}
+	return androidTUNOptions{IPv6: settings.IPv6, MTU: settings.TUN.MTU, OnlyPackages: only, Packages: packages}, nil
 }
 
 // Android's VpnService owns the interface, routes and per-app policy.
