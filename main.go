@@ -37,6 +37,10 @@ func main() {
 		var activeExit *atomic.Pointer[string]
 		var activeTUN bool
 		groups := core.NewSignal(cx, "")
+		httpPort := core.NewSignal(cx, "")
+		socksPort := core.NewSignal(cx, "")
+		mixedPort := core.NewSignal(cx, "")
+		allowLAN := core.NewSignal(cx, "")
 		mode := core.NewSignal(cx, "")
 		closeOnChange := core.NewSignal(cx, false)
 		group := core.NewSignal(cx, "")
@@ -412,6 +416,16 @@ func main() {
 					Label: "切换模式或节点后断开相关连接",
 					Checked: closeOnChange.Get, OnChange: closeOnChange.Set,
 				},
+				input("运行时 HTTP 端口（留空保留，0 关闭）", httpPort),
+				input("运行时 SOCKS 端口（留空保留，0 关闭）", socksPort),
+				input("运行时混合端口（留空保留，0 关闭）", mixedPort),
+				input("运行时允许局域网访问（true / false）", allowLAN),
+				action("应用 Mihomo 运行时端口与局域网设置", func() {
+					httpValue, socksValue, mixedValue, lan := httpPort.Get(), socksPort.Get(), mixedPort.Get(), allowLAN.Get()
+					control(func(ctx context.Context, api controller) (string, error) {
+						return "运行时设置已提交", api.patchPorts(ctx, httpValue, socksValue, mixedValue, lan)
+					}, status.Set)
+				}),
 				action("更新 Mihomo GEO 数据", func() {
 					control(func(ctx context.Context, api controller) (string, error) {
 						return "GEO 数据已更新", api.updateGEO(ctx)

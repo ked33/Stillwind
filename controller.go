@@ -106,6 +106,42 @@ func (c controller) updateGEO(ctx context.Context) error {
 	return c.request(ctx, http.MethodPost, "/configs/geo", "", nil)
 }
 
+func (c controller) patchPorts(ctx context.Context, httpPort, socksPort, mixedPort, lan string) error {
+	settings := make(map[string]any, 4)
+	for _, port := range []struct{ key, label, value string }{
+		{"port", "HTTP", httpPort},
+		{"socks-port", "SOCKS", socksPort},
+		{"mixed-port", "混合", mixedPort},
+	} {
+		value := strings.TrimSpace(port.value)
+		if value == "" {
+			continue
+		}
+		number, err := strconv.ParseUint(value, 10, 16)
+		if err != nil {
+			return fmt.Errorf("%s 端口必须在 0 到 65535 之间", port.label)
+		}
+		settings[port.key] = number
+	}
+	switch strings.TrimSpace(lan) {
+	case "true":
+		settings["allow-lan"] = true
+	case "false":
+		settings["allow-lan"] = false
+	case "":
+	default:
+		return errors.New("局域网访问请输入 true 或 false")
+	}
+	if len(settings) == 0 {
+		return errors.New("请至少填写一项运行时设置")
+	}
+	body, err := json.Marshal(settings)
+	if err != nil {
+		return err
+	}
+	return c.request(ctx, http.MethodPatch, "/configs", string(body), nil)
+}
+
 func (c controller) setMode(ctx context.Context, mode string) error {
 	switch mode {
 	case "rule", "global", "direct":
