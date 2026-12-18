@@ -1,0 +1,89 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+const maxProfileBytes = 8 << 20
+
+var profileClient = &http.Client{Timeout: 30 * time.Second}
+
+func importProfile(ctx context.Context, source string) (string, error) {
+	source = strings.TrimSpace(source)
+	if source == "" {
+		return "", errors.New("请输入配置文件路径或订阅 URL")
+	}
+	var reader io.ReadCloser
+	var path string
+	link, err := url.Parse(source)
+	if err == nil && (link.Scheme == "https" || link.Scheme == "http") {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
+		if err != nil {
+			return "", errors.New("订阅 URL 无效")
+		}
+		resp, err := profileClient.Do(req)
+		if err != nil {
+			return "", errors.New("订阅下载失败")
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			return "", fmt.Errorf("订阅服务器返回 HTTP %d", resp.StatusCode)
+		}
+		reader = resp.Body
+	} else {
+		path, err = filepath.Abs(source)
+		if err != nil {
+			return "", err
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			return "", err
+		}
+		reader = file
+	}
+	defer reader.Close()
+	data, err := io.ReadAll(io.LimitReader(reader, maxProfileBytes+1))
+	if err != nil {
+		return "", errors.New("读取配置失败")
+	}
+	if len(data) > maxProfileBytes {
+		return "", errors.New("配置超过 8 MiB")
+	}
+	var fields yaml.Node
+	if err := yaml.Unmarshal(data, &fields); err != nil || len(fields.Content) != 1 || fields.Content[0].Kind != yaml.MappingNode || len(fields.Content[0].Content) == 0 {
+		return "", errors.New("需要非空的 Mihomo YAML 配置")
+	}
+	if path != "" {
+		return path, nil
+	}
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(base, "Stillwind", "profiles")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	file, err := os.CreateTemp(dir, "subscription-*.yaml")
+	if err != nil {
+		return "", err
+	}
+	_, writeErr := file.Write(data)
+	err = errors.Join(writeErr, file.Close())
+	if err != nil {
+		os.Remove(file.Name())
+		return "", err
+	}
+	return file.Name(), nil
+}

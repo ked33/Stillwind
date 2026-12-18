@@ -2,7 +2,7 @@
 
 Stillwind（静风）是 GUI.for.Clash 的原生重构工程。界面使用 NSGo，代理核心采用 MetaCubeX/mihomo。优先支持 Windows 10+ 和 Android 12+。
 
-当前是构建验证版。Windows 便携产物包含 Mihomo，打开应用会读取核心版本。Android ARM64 APK 用于原生界面验证。配置管理、代理启停和 Android VPN 尚待迁移。
+Windows 当前支持通过文件路径或订阅 URL 导入完整 Mihomo YAML，并校验、启动和停止随包提供的核心。对本地配置，核心以配置所在目录解析相对路径。订阅配置下载到应用数据目录，引用本地文件的订阅需要自行提供这些文件。Android 当前提供原生界面及配置导入入口，设备流量接管需要后续接入 VpnService。Sub-Store 菜单通过系统浏览器打开上游前端。
 
 在 GitHub Actions 的对应构建记录下载产物。Windows 请解压整个便携包后运行 Stillwind。Android APK 供测试使用。
 
